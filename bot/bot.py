@@ -28,6 +28,10 @@ DOCS = f"projects/{PROJECT}/databases/(default)/documents"
 FS = f"https://firestore.googleapis.com/v1/{DOCS}"
 CATS = ["food", "fuel", "bills", "shopping", "entertainment", "health", "education", "travel", "groceries", "other"]
 INCOME_CATS = ["salary", "freelance", "business", "rental", "gift", "investment", "other"]
+MAX_AMOUNT = float(E("MAX_AMOUNT", "5000000"))  # sanity cap per entry
+MEDIA_OK = ("image/jpeg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav")
+MAX_MEDIA = 15_000_000  # Gemini inline limit is ~20 MB
+_seen, _seen_lock = {}, threading.Lock()  # message ids already handled (cold-start duplicates)
 last = {}  # sender -> (collection, doc id, account id, signed amount)  ponytail: in-memory, undo lost on restart
 
 
@@ -96,7 +100,7 @@ Return ONLY JSON: {{"kind":"expense"|"income"|"ignore","name":short merchant/des
 "date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
-kind "ignore" if it is not a transaction. Message text: {text}"""
+kind "ignore" if it is not a transaction; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
 
 
 def ai_extract(text, media, mime, accounts):
@@ -144,16 +148,24 @@ def pick_account(accounts, name, text=""):
 
 
 def record(sender, msg_id, tx, accounts, text=""):
-    amt = float(tx.get("amount") or 0)
-    if tx.get("kind") not in ("expense", "income") or amt <= 0:
+    try:
+        amt = float(re.sub(r"[^\d.]", "", str(tx.get("amount") or 0)) or 0)
+    except ValueError:
+        amt = 0
+    if tx.get("kind") in ("expense", "income") and not amt <= MAX_AMOUNT:
+        return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
+    if tx.get("kind") not in ("expense", "income") or not amt > 0:
         return "🤔 I couldn't find a transaction there. Try: *1500 petrol HBL* or send the payment screenshot."
     acc = pick_account(accounts, tx.get("account", ""), text)
     if not acc:
         return "🏦 Which account? Add it to the message (" + ", ".join(a.get("name", "") for a in accounts) + ") or set DEFAULT_ACCOUNT."
+    t = dt.datetime.now(TZ).date()
     try:
-        date = str(dt.date.fromisoformat(str(tx.get("date"))[:10]))
+        d0 = dt.date.fromisoformat(str(tx.get("date"))[:10])
+        date = str(d0 if t - dt.timedelta(days=400) <= d0 <= t + dt.timedelta(days=1) else t)  # misread years fall back to today
     except ValueError:
-        date = str(dt.datetime.now(TZ).date())
+        date = str(t)
+    tx["name"], tx["note"] = str(tx.get("name") or "")[:80], str(tx.get("note") or "")[:200]
     now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     note = ("WhatsApp: " + (tx.get("note") or "")).strip(" :")
     if tx["kind"] == "expense":
@@ -232,6 +244,11 @@ def handle(ev):
     d = ev.get("data") or {}
     if ev.get("event") != "messages.upsert" or ev.get("instance") != AKWA_INSTANCE or d.get("fromMe") or d.get("isGroup"):
         return
+    with _seen_lock:  # Render cold starts make AK WA retry; answer each message once
+        if d.get("id") in _seen: return
+        now_ = time.time()
+        for k in [k for k, v in _seen.items() if now_ - v > 3600]: del _seen[k]
+        if d.get("id"): _seen[d["id"]] = now_
     sender = d.get("chatPhone") or ""
     if not ALLOWED or sender not in ALLOWED:
         return  # fail closed: only the owner's numbers can touch the vault
@@ -241,8 +258,14 @@ def handle(ev):
         if out is None:
             media, mime = None, d.get("mimetype") or ""
             if d.get("mediaUrl"):
+                if mime.split(";")[0] not in MEDIA_OK:
+                    return reply(sender, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
                 u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
-                media = http("GET", u, headers={"apikey": AKWA_KEY}, raw=True)
+                req = urllib.request.Request(u, headers={"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})  # never leak the key to S3 URLs
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    media = r.read(MAX_MEDIA + 1)
+                if len(media) > MAX_MEDIA:
+                    return reply(sender, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
             if not media and not text:
                 return
             accounts = fs_list("accounts")
@@ -250,12 +273,14 @@ def handle(ev):
             if GEMINI_KEY:
                 try:
                     tx = ai_extract(text, media, mime, accounts)
-                    tx = tx[0] if isinstance(tx, list) and tx else tx  # model sometimes wraps it in a list
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
-            if not isinstance(tx, dict) or tx.get("kind") == "ignore":
-                tx = quick_parse(text) or tx
-            out = record(sender, d.get("id") or str(time.time()), tx or {}, accounts, text)
+            items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
+            items = [x for x in items if isinstance(x, dict)]
+            if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
+                items = [quick_parse(text) or {}]
+            base = d.get("id") or str(time.time())
+            out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text) for i, x in enumerate(items[:10]))))
         if out: reply(sender, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
@@ -268,7 +293,10 @@ class Hook(BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
 
     def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= 1_000_000:
+            self.send_response(413); self.end_headers(); return
+        body = self.rfile.read(n)
         ts = self.headers.get("X-AKWA-Timestamp", "")
         want = "sha256=" + hmac.new(SECRET.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
         if not SECRET or not hmac.compare_digest(want, self.headers.get("X-AKWA-Signature", "")) or not ts.isdigit() or abs(time.time() - int(ts)) > 600:
@@ -280,5 +308,6 @@ class Hook(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("AK Vault bot listening on :8080", flush=True)
-    ThreadingHTTPServer(("", 8080), Hook).serve_forever()
+    port = int(E("PORT", "8080"))  # Render sets PORT
+    print(f"AK Vault bot listening on :{port}", flush=True)
+    ThreadingHTTPServer(("", port), Hook).serve_forever()

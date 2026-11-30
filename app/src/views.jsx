@@ -3,11 +3,11 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip, PieChart, Pie, Cell
 import { ArrowDownLeft, ArrowUpRight, Repeat, ArrowLeftRight, Search, Pencil, Pause, Play, MessageCircle } from 'lucide-react'
 import { useApp, Bar as Progress, Empty, Seg } from './ui.jsx'
 import { TxForm, SplitForm, TransferForm, AccountForm, AdjustForm, DebtForm, PayDebtForm, InvestmentForm, BudgetForm, RecurringForm, GoalForm, GoalDepositForm } from './forms.jsx'
-import { CATS, INCOME_CATS, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, ACCOUNT_TYPES, INV_TYPES, ymd } from './money.js'
+import { CATS, INCOME_CATS, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd } from './money.js'
 import * as db from './db.js'
 
 const tip = { contentStyle: { background: 'rgb(var(--card))', border: '1px solid rgba(var(--text),.1)', borderRadius: 12, fontSize: 12 }, itemStyle: { color: 'rgb(var(--text))' } }
-const dayLabel = s => { const t = today(), y = ymd(new Date(Date.now() - 864e5)); return s === t ? 'Today' : s === y ? 'Yesterday' : parseDay(s).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: s.slice(0, 4) === t.slice(0, 4) ? undefined : 'numeric' }) }
+const dayLabel = s => { if (!s) return '—'; const t = today(), y = ymd(new Date(Date.now() - 864e5)); return s === t ? 'Today' : s === y ? 'Yesterday' : parseDay(s).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: s.slice(0, 4) === t.slice(0, 4) ? undefined : 'numeric' }) }
 const accIcon = t => ACCOUNT_TYPES.find(x => x.v === t)?.e || '🏦'
 
 export function TxRow({ t, onClick, extra }) {
@@ -37,7 +37,7 @@ export function Home({ go }) {
     ...d.recurring.filter(r => !r.paused).flatMap(r => occurrences(r, in7).map(date => ({ date, name: r.name, amount: r.amount, income: r.type === 'income' }))),
     ...d.debts.filter(x => !x.settled && x.dueDate && x.dueDate <= in7).map(x => ({ date: x.dueDate, name: `${x.type === 'i_owe' ? 'Pay' : 'Collect from'} ${x.person}`, amount: x.amount, income: x.type === 'owes_me', overdue: x.dueDate < today() })),
   ].sort((a, b) => a.date.localeCompare(b.date))
-  const recent = [...d.expenses.map(x => ({ ...x, _k: 'expenses' })), ...d.credits.map(x => ({ ...x, _k: 'credits' }))].sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt)).slice(0, 6)
+  const recent = [...d.expenses.map(x => ({ ...x, _k: 'expenses' })), ...d.credits.map(x => ({ ...x, _k: 'credits' }))].sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || ''))).slice(0, 6)
   const budgets = d.budgets.map(b => ({ ...b, used: sum(d.expenses.filter(e => month(e.date) === m && e.category === b.category)) })).sort((a, b) => b.used / b.limit - a.used / a.limit).slice(0, 3)
 
   if (!d.accounts.length) return <Empty icon="🏦" text="Add your first account (bank, JazzCash, cash…) to start." action="Add account" onAction={() => open(<AccountForm onClose={() => open(null)} />)} />
@@ -59,7 +59,7 @@ export function Home({ go }) {
     <h3>Accounts</h3>
     <div className="card">{d.accounts.map(a => <button key={a.id} className="item" onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>
       <div className="ico" style={{ background: (a.color?.startsWith('#') ? a.color : '#14b8a6') + '22' }}>{accIcon(a.type)}</div>
-      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 ? num(a.balance) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
+      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 && num(a.balance) > 0 ? num(a.balance) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
       <div className={`num ${num(a.balance) < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(a.balance)}</div></button>)}</div>
 
     {upcoming.length > 0 && <><h3>Next 7 days</h3><div className="card">{upcoming.slice(0, 6).map((u, i) => <div key={i} className="item">
@@ -83,8 +83,9 @@ export function Home({ go }) {
 }
 
 export function History({ initialTab = 'all' }) {
-  const { d, fmt, open } = useApp()
-  const [tab, setTab] = useState(initialTab)
+  const { d, fmt, open, toast } = useApp()
+  const [tab, setTabS] = useState(initialTab), [limit, setLimit] = useState(60)
+  const setTab = t => { setTabS(t); setCatF(''); setLimit(60) }
   const [q, setQ] = useState(''), [catF, setCatF] = useState(''), [accF, setAccF] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState('')
   const [sort, setSort] = useState('date'), [dir, setDir] = useState(-1), [sel, setSel] = useState(null)
   const all = useMemo(() => [
@@ -93,22 +94,22 @@ export function History({ initialTab = 'all' }) {
     ...(tab === 'transfers' ? d.transfers.map(x => ({ ...x, _k: 'transfers' })) : []),
   ], [tab, d.expenses, d.credits, d.transfers])
   const list = all.filter(t => {
-    const text = `${t.name || ''} ${t.source || ''} ${t.note || ''} ${(t.tags || []).join(' ')} ${t.customCategoryName || ''}`.toLowerCase()
+    const text = `${t.name || ''} ${t.source || ''} ${t.note || ''} ${(t.tags || []).join(' ')} ${t.customCategoryName || ''} ${t._k === 'expenses' ? cat(t.category).name : t._k === 'credits' ? icat(t.incomeCategory).name : ''}`.toLowerCase()
     return (!q || text.includes(q.toLowerCase())) && (!catF || t.category === catF || t.incomeCategory === catF) && (!accF || t.accountId === accF || t.from === accF || t.to === accF)
       && (!from || t.date >= from) && (!to || t.date <= to)
-  }).sort((a, b) => dir * (sort === 'amount' ? num(a.amount) - num(b.amount) : sort === 'name' ? String(a.name || a.source).localeCompare(b.name || b.source) : (a.date + a.createdAt).localeCompare(b.date + b.createdAt)))
+  }).sort((a, b) => dir * (sort === 'amount' ? num(a.amount) - num(b.amount) : sort === 'name' ? String(a.name || a.source || '').localeCompare(String(b.name || b.source || '')) : (a.date + (a.createdAt || '')).localeCompare(b.date + (b.createdAt || ''))))
   const inc = sum(list.filter(t => t._k === 'credits')), exp = sum(list.filter(t => t._k === 'expenses'))
-  const groups = sort === 'date' ? Object.entries(list.reduce((g, t) => ((g[t.date] ||= []).push(t), g), {})) : [['', list]]
-  const shown = groups.slice(0, 60) // ponytail: first 60 days rendered; add virtualisation if history gets huge
+  const groups = sort === 'date' ? Object.entries(list.reduce((g, t) => ((g[t.date] ||= []).push(t), g), {})) : [['', list.slice(0, 300)]] // ponytail: amount/name sort shows top 300
+  const shown = groups.slice(0, limit)
 
   const selInfo = t => {
-    const same = t._k === 'expenses' ? d.expenses.filter(e => e.name?.toLowerCase() === t.name?.toLowerCase()) : d.credits.filter(c => c.source?.toLowerCase() === t.source?.toLowerCase())
+    const same = t._k === 'expenses' ? d.expenses.filter(e => String(e.name || '').toLowerCase() === String(t.name || '').toLowerCase()) : d.credits.filter(c => String(c.source || '').toLowerCase() === String(t.source || '').toLowerCase())
     const sameCat = t._k === 'expenses' ? d.expenses.filter(e => e.category === t.category) : []
     return <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>
       <span className="chip">All-time “{t.name || t.source}”: {fmt(sum(same))} ({same.length}×)</span>
       {t._k === 'expenses' && <span className="chip">{cat(t.category).name}: {fmt(sum(sameCat))}</span>}
-      {t._k !== 'transfers' ? <span className="chip on" onClick={e => { e.stopPropagation(); open(<TxForm kind={t._k} item={t} onClose={() => open(null)} />) }}><Pencil size={11} /> Edit</span>
-        : <span className="chip on" onClick={async e => { e.stopPropagation(); await db.deleteTransfer(t) }}>Undo transfer</span>}
+      {t._k !== 'transfers' ? <span role="button" tabIndex={0} className="chip on" onClick={e => { e.stopPropagation(); open(<TxForm kind={t._k} item={t} onClose={() => open(null)} />) }}><Pencil size={11} /> Edit</span>
+        : <span role="button" tabIndex={0} className="chip on" onClick={async e => { e.stopPropagation(); if (confirm(`Undo this transfer of ${fmt(t.amount)}? Both balances go back.`)) { await db.deleteTransfer(t); toast('Transfer undone', 'success') } }}>Undo transfer</span>}
     </div>
   }
 
@@ -131,9 +132,10 @@ export function History({ initialTab = 'all' }) {
       <div><div className="mut">Expenses</div><div className="num out" style={{ fontWeight: 800 }}>{fmt(exp)}</div></div>
       <div><div className="mut">Net</div><div className={`num ${inc - exp < 0 ? 'out' : 'in'}`} style={{ fontWeight: 800 }}>{fmt(inc - exp)}</div></div></div></div>}
     {!list.length ? <div style={{ marginTop: 10 }}><Empty icon="🧾" text="Nothing matches." /></div> : shown.map(([date, items]) => <div key={date}>
-      {date && <h3 className="row between"><span>{dayLabel(date)}</span><span className="num">{fmt(sum(items.filter(t => t._k === 'expenses')))}</span></h3>}
+      {date && <h3 className="row between"><span>{dayLabel(date)}</span><span className="num">{(n => n ? (n > 0 ? '+' : '−') + fmt(Math.abs(n)) : '')(sum(items.filter(t => t._k === 'credits')) - sum(items.filter(t => t._k === 'expenses')))}</span></h3>}
       <div className="card">{items.map(t => <TxRow key={t._k + t.id} t={t} onClick={() => setSel(sel === t.id ? null : t.id)} extra={sel === t.id && selInfo(t)} />)}</div>
     </div>)}
+    {groups.length > limit && <button className="btn ghost full" style={{ marginTop: 12 }} onClick={() => setLimit(limit + 60)}>Show older ({groups.length - limit} more days)</button>}
   </>
 }
 
@@ -155,7 +157,7 @@ export function Insights() {
   if (cats[0]) { const p = prev.find(x => x.id === cats[0].id)?.value || 0; tips.push([cats[0].icon, `${cats[0].name} is your top spend: ${fmt(cats[0].value)}${p ? ` (last month ${fmt(p)})` : ''}.`]) }
   for (const b of d.budgets) { const used = sum(d.expenses.filter(e => month(e.date) === m && e.category === b.category)); if (used > b.limit) tips.push(['🚨', `Over ${cat(b.category).name} budget by ${fmt(used - b.limit)}.`]) }
   for (const s of subs.slice(0, 3)) tips.push(['🔁', `“${s.name}” shows up every month (~${fmt(s.avg)}). Add it as recurring so forecasts include it.`])
-  if (h.inc > 0) tips.push(['💡', `You've saved ${Math.round((h.inc - h.exp) / h.inc * 100)}% of this month's income. 20%+ is a healthy target.`])
+  if (h.inc > 0) tips.push(h.inc >= h.exp ? ['💡', `You've saved ${Math.round((h.inc - h.exp) / h.inc * 100)}% of this month's income. 20%+ is a healthy target.`] : ['⚠️', `You've spent ${fmt(h.exp - h.inc)} more than you earned this month.`])
   const big = [...d.expenses].filter(e => month(e.date) === m).sort((a, b) => b.amount - a.amount)[0]
   if (big) tips.push(['🧾', `Biggest single expense: ${big.name} · ${fmt(big.amount)}.`])
 
@@ -219,7 +221,7 @@ export function Plan() {
         <div className="ico">{r.type === 'income' ? '💰' : cat(r.category).icon}</div>
         <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<RecurringForm item={r} onClose={() => open(null)} />)}><div className="t">{r.name}</div><div className="mut">{r.frequency} · next {r.paused ? 'paused' : dayLabel(r.nextDate)}</div></button>
         <div className={`num ${r.type === 'income' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(r.amount)}</div>
-        <button className="iconbtn" aria-label={r.paused ? 'Resume' : 'Pause'} onClick={() => db.update('recurring', r.id, { paused: !r.paused })}>{r.paused ? <Play size={15} /> : <Pause size={15} />}</button></div>)}</div>
+        <button className="iconbtn" aria-label={r.paused ? 'Resume' : 'Pause'} onClick={() => { let n = r.nextDate; if (r.paused) while (n && n < today()) n = nextDate(n, r.frequency, r.anchorDay); db.update('recurring', r.id, r.paused ? { paused: false, nextDate: n } : { paused: true }) }}>{r.paused ? <Play size={15} /> : <Pause size={15} />}</button></div>)}</div>
         : <Empty icon="🔁" text="Rent, salary, Netflix… they book themselves on the date." />}
     </>}
     {tab === 'goals' && <>
@@ -246,7 +248,7 @@ export function Wealth() {
       <div className="card"><div className="mut">Owed to me</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)))}</div></div>
       <div className="card" style={{ marginTop: 0 }}><div className="mut">I owe</div><div className="num out" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled)))}</div></div>
     </div>
-    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'accounts', l: 'Accounts' }, { v: 'debts', l: 'Debts' }, { v: 'investments', l: 'Investments' }]} /></div>
+    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'accounts', l: 'Accounts' }, { v: 'debts', l: 'Debts' }, { v: 'investments', l: 'Invest' }, { v: 'zakat', l: 'Zakat' }]} /></div>
     {tab === 'accounts' && <>
       <button className="btn full" style={{ margin: '12px 0' }} onClick={() => open(<AccountForm onClose={() => open(null)} />)}>Add account</button>
       <div className="card">{d.accounts.map(a => <div key={a.id} className="item"><div className="ico">{accIcon(a.type)}</div>
@@ -258,10 +260,10 @@ export function Wealth() {
       <button className="btn full" style={{ margin: '12px 0' }} onClick={() => open(<DebtForm onClose={() => open(null)} />)}>Add debt</button>
       {debts.length ? <div className="card">{debts.map(x => { const overdue = !x.settled && x.dueDate && x.dueDate < today(); return <div key={x.id} className="item" style={{ opacity: x.settled ? .5 : 1 }}>
         <div className="ico">{x.type === 'owes_me' ? '📥' : '📤'}</div>
-        <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<DebtForm item={x} onClose={() => open(null)} />)}><div className="t">{x.person}</div>
+        <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<DebtForm item={x} onClose={() => open(null)} />)}><div className="t">{x.person}</div>{!x.settled && <div className={`num ${x.type === 'owes_me' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(x.amount)}</div>}
           <div className={`mut ${overdue ? 'out' : ''}`}>{x.settled ? 'Settled ✓' : `${x.type === 'owes_me' ? 'Owes you' : 'You owe'}${x.dueDate ? ` · due ${dayLabel(x.dueDate)}` : ''}${overdue ? ' · OVERDUE' : ''}`}</div></button>
-        <div className={`num ${x.type === 'owes_me' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(x.amount)}</div>
-        {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>Pay</button>}</div> })}</div>
+        {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${x.phone || ''}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the ${fmt(x.amount)} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
+        {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>{x.type === 'owes_me' ? 'Received' : 'Pay'}</button>}</div> })}</div>
         : <Empty icon="🤝" text="Track money lent and borrowed, with instalments." />}
     </>}
     {tab === 'investments' && <>
@@ -272,5 +274,24 @@ export function Wealth() {
         <div className="ico">{INV_TYPES.find(t => t.v === i.type)?.e || '💎'}</div><div className="grow"><div className="t">{i.name}</div><div className="mut">{i.note || 'Tap to update value'}</div></div><div className="num" style={{ fontWeight: 800 }}>{fmt(i.value)}</div></button>)}</div>
         : <Empty icon="📈" text="Gold, stocks, property, crypto — see your whole picture." />}
     </>}
+    {tab === 'zakat' && <Zakat />}
   </>
+}
+
+function Zakat() {
+  const { d, fmt } = useApp()
+  const [silver, setSilver] = useState(() => localStorage.getItem('ak_silver_tola') || '')
+  const cash = sum(d.accounts.filter(a => a.type !== 'credit'), a => Math.max(0, num(a.balance)))
+  const inv = sum(d.investments.filter(i => i.type !== 'real_estate'), i => i.value) // a home you live in is not zakatable
+  const lent = sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)), owe = sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled))
+  const wealth = Math.max(0, cash + inv + lent - owe), z = zakat(wealth, silver)
+  return <div className="card" style={{ marginTop: 12 }}>
+    <h2>Zakat calculator</h2>
+    {[['Cash & bank', cash], ['Gold, stocks & other investments', inv], ['Money owed to you', lent], ['Minus what you owe', -owe]].map(([l, v]) => <div key={l} className="row between" style={{ padding: '4px 0' }}><span className="sub">{l}</span><span className="num">{fmt(v)}</span></div>)}
+    <div className="row between" style={{ padding: '8px 0', borderTop: '1px solid rgba(var(--text),.08)', marginTop: 6 }}><b>Zakatable wealth</b><b className="num">{fmt(wealth)}</b></div>
+    <label className="f"><span>Today's silver price per tola</span><input className="inp" type="number" inputMode="decimal" value={silver} onChange={e => { setSilver(e.target.value); localStorage.setItem('ak_silver_tola', e.target.value) }} placeholder="e.g. 2500" /></label>
+    {num(silver) > 0 && <div className="card hero" style={{ marginTop: 12 }}><div className="mut">Nisab (52.5 tola silver): {fmt(z.nisab)}</div>
+      <div className="big num">{fmt(Math.round(z.due))}</div><div className="sub">{z.due ? 'Zakat due (2.5%) — once a lunar year has passed on this wealth' : 'Below nisab — no zakat due'}</div></div>}
+    <p className="mut" style={{ marginTop: 10 }}>A guide only, excluding property you live in. For your exact case, ask a scholar.</p>
+  </div>
 }

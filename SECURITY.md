@@ -11,11 +11,15 @@ Authentication → **Users** → **Add user**:
 - you: your email + a strong password (this is what you sign in with on each phone/laptop)
 - the WhatsApp bot: e.g. `vault-bot@aknubes.com` + a long random password (goes in the bot's `BOT_EMAIL` / `BOT_PASSWORD`)
 
+## 2b. Stop strangers signing up
+Authentication → **Settings** → **User actions** → untick **Enable create (sign-up)** → Save.
+(The app's key is public, so without this anyone could create an account.)
+
 ## 3. Open the new app and sign in
 Sign in once on each device, then your PIN / Face ID works like before. All your old data is there.
 
 ## 4. Lock the database
-Firestore Database → **Rules**. Put your two emails in, then **Publish**:
+Firestore Database → **Rules**. Copy the two **User UID**s from Authentication → Users (your user and the bot), put them in, then **Publish**:
 
 ```
 rules_version = '2';
@@ -25,7 +29,7 @@ service cloud.firestore {
     match /{col}/{id} {
       allow read, write: if col.matches('ak_vault_.*')
         && request.auth != null
-        && request.auth.token.email in ['YOUR_EMAIL', 'vault-bot@aknubes.com'];
+        && request.auth.uid in ['YOUR_UID', 'BOT_UID'];
     }
   }
 }

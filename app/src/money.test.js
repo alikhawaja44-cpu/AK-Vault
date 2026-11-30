@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { nextDate, occurrences, forecast, health, categoryMemory, likelySubscriptions, toCSV, parseCSV, sha256 } from './money.js'
+import { zakat, nextDate, occurrences, forecast, health, categoryMemory, likelySubscriptions, toCSV, parseCSV, sha256 } from './money.js'
 
 assert.equal(nextDate('2026-01-31', 'monthly'), '2026-02-28')
 assert.equal(nextDate('2028-01-31', 'monthly'), '2028-02-29')
@@ -30,4 +30,9 @@ assert.equal(await sha256('1234'), '03ac674216f3e15c761ee1a5e255f067953623c8b388
 assert.equal(nextDate('2026-02-28', 'monthly', 31), '2026-03-31') // stays on month-end
 assert.equal(forecast({ accounts, recurring: recurring.map(r => ({ ...r, paused: true })), expenses: [], credits: [] }, 30, '2026-11-30'), 100000)
 assert.ok(toCSV([{ name: '=HYPERLINK("x")', amount: 1, date: '2026-01-01' }], [], []).includes(`"'=HYPERLINK`))
+assert.equal(nextDate('2026-01-06', 'daily', 5), '2026-01-07')
+assert.equal(nextDate('2026-01-06', 'weekly', 5), '2026-01-13')
+assert.equal(occurrences({ nextDate: '2026-01-06', frequency: 'daily', anchorDay: 5 }, '2026-01-08').length, 3)
+assert.equal(parseCSV('Type,Name,Amount,Date,Category\nExpense,KFC,500,2026-01-01,Food & Dining')[0].category, 'food')
+assert.equal(zakat(1000000, 2500).due, 25000); assert.equal(zakat(100000, 2500).due, 0)
 console.log('money.js: all checks passed')

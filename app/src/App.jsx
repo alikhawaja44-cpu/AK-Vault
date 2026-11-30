@@ -5,9 +5,10 @@ import { Home, History, Insights, Plan, Wealth } from './views.jsx'
 import { Settings, THEMES, applyTheme } from './settings.jsx'
 import { TxForm, SplitForm, TransferForm } from './forms.jsx'
 import * as db from './db.js'
-import { sha256, sum, month, today, cat, CURRENCIES, ymd } from './money.js'
+import { sha256, sum, month, today, cat, CURRENCIES, ymd, dateOf, num } from './money.js'
 
-const fmtNum = n => (Math.round(Number(n || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })
+// PKR/INR use lakh grouping (1,82,500); others the usual 182,500.
+const fmtNum = (n, code) => Math.abs(Math.round(Number(n || 0) * 100) / 100).toLocaleString(code === 'PKR' || code === 'INR' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2 })
 
 export default function App() {
   const [user, setUser] = useState(undefined)
@@ -52,31 +53,39 @@ function Vault({ user }) {
   const ready = raw.accounts.ready && raw.settings.ready
   const denied = Object.values(raw).find(x => x.error)?.error
 
+  const docs = db.COLLECTIONS.map(c => raw[c].docs)
   const d = useMemo(() => {
-    const x = Object.fromEntries(db.COLLECTIONS.map(c => [c, raw[c].docs]))
+    const x = Object.fromEntries(db.COLLECTIONS.map((c, i) => [c, docs[i]]))
+    for (const c of ['expenses', 'credits']) x[c] = x[c].map(t => t.date ? t : { ...t, date: dateOf(t) })
     const liquid = sum(x.accounts, a => a.balance), invest = sum(x.investments, i => i.value)
     const owed = sum(x.debts.filter(t => t.type === 'owes_me' && !t.settled)), owe = sum(x.debts.filter(t => t.type === 'i_owe' && !t.settled))
-    return { ...x, liquid, netWorth: liquid + invest + owed - owe }
-  }, [raw])
+    const goalCash = sum(x.goals.filter(g => g.deductFromAccount), g => g.saved) // money moved into goals is still yours
+    return { ...x, liquid, netWorth: liquid + invest + owed - owe + goalCash }
+  }, docs) // eslint-disable-line
   db.setKnownAccounts(d.accounts.map(a => a.id))
-  const fmt = useCallback(n => hide ? '••••' : `${currency.symbol} ${fmtNum(n)}`, [hide, currency])
+  const fmt = useCallback(n => hide ? '••••' : `${num(n) < 0 ? '−' : ''}${currency.symbol} ${fmtNum(n, currency.code)}`, [hide, currency])
 
   // Overdue recurring rules + daily net-worth snapshot, once per session after unlock.
   const ran = useRef(false)
-  useEffect(() => {
-    if (locked || !ready || !raw.recurring.ready || !raw.nwhistory.ready || ran.current) return
-    ran.current = true
+  const due = d.recurring.filter(r => !r.paused && r.nextDate && r.nextDate <= today()).map(r => r.id + r.nextDate).join()
+  useEffect(() => { // books due rules on unlock and right after a rule is saved; the transaction prevents double-booking
+    if (locked || !ready || !raw.recurring.ready || !due) return
     db.runRecurring(d.recurring, d.accounts).then(n => n && toast(`🔁 ${n} recurring entr${n > 1 ? 'ies' : 'y'} booked`, 'success')).catch(e => console.error('recurring', e))
+  }, [locked, ready, raw.recurring.ready, due]) // eslint-disable-line
+  useEffect(() => {
+    if (locked || !ready || !raw.nwhistory.ready || ran.current) return
+    ran.current = true
     if (d.accounts.length) db.snapshotNetWorth(d.netWorth, d.nwhistory).catch(() => {})
-  }, [locked, ready, raw.recurring.ready, raw.nwhistory.ready]) // eslint-disable-line
+    d.accounts.filter(a => typeof a.balance !== 'number').forEach(a => db.setBalance(a.id, a.balance)) // increment() would wipe a string balance
+    d.goals.filter(g => typeof g.saved !== 'number').forEach(g => db.update('goals', g.id, { saved: num(g.saved) }))
+  }, [locked, ready, raw.nwhistory.ready]) // eslint-disable-line
 
   // Auto-lock after inactivity (minutes in ak_autolock, 0 = off).
   const last = useRef(Date.now())
   useEffect(() => {
     if (locked) return
-    const mins = Number(localStorage.getItem('ak_autolock') ?? 15)
     const touch = () => { last.current = Date.now() }
-    const check = () => { if (mins > 0 && Date.now() - last.current > mins * 6e4) setLocked(true) }
+    const check = () => { const mins = Number(localStorage.getItem('ak_autolock') ?? 15); if (mins > 0 && Date.now() - last.current > mins * 6e4) setLocked(true) }
     const ev = ['pointerdown', 'keydown']; ev.forEach(e => addEventListener(e, touch))
     const t = setInterval(check, 15000); document.addEventListener('visibilitychange', check)
     return () => { ev.forEach(e => removeEventListener(e, touch)); clearInterval(t); document.removeEventListener('visibilitychange', check) }
@@ -87,7 +96,7 @@ function Vault({ user }) {
     for (const b of d.budgets) { const used = sum(d.expenses.filter(e => month(e.date) === m && e.category === b.category)); if (used >= b.limit * .8) out.push(['🎯', `${cat(b.category).name}: ${Math.round(used / b.limit * 100)}% of budget used`]) }
     for (const x of d.debts) if (!x.settled && x.dueDate && x.dueDate <= soon) out.push(['⏰', `${x.type === 'i_owe' ? 'Pay' : 'Collect from'} ${x.person}: ${fmt(x.amount)} ${x.dueDate < today() ? '(overdue)' : `due ${x.dueDate}`}`])
     for (const r of d.recurring) if (!r.paused && r.nextDate <= soon) out.push(['📅', `${r.name} ${fmt(r.amount)} on ${r.nextDate}`])
-    for (const a of d.accounts) if (a.balance < 0) out.push(['⚠️', `${a.name} is negative: ${fmt(a.balance)}`])
+    for (const a of d.accounts) if (a.balance < 0 && a.type !== 'credit') out.push(['⚠️', `${a.name} is negative: ${fmt(a.balance)}`])
     for (const g of d.goals) if (g.deadline && g.deadline < today() && g.saved < g.target) out.push(['🏁', `Goal “${g.name}” passed its deadline`])
     return out
   }, [d, fmt])
@@ -95,7 +104,7 @@ function Vault({ user }) {
   const go = (t, h) => { setTab(t); if (h) setHistTab(h); scrollTo(0, 0) }
   const ctx = { d, fmt, toast, open, close, user, currency, setCurrency, name, setName, hide }
 
-  if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut(db.auth)}>Sign out</button></div>
+  if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut()}>Sign out</button></div>
   if (locked) return <><Lock settings={raw.settings} onUnlock={() => { last.current = Date.now(); setLocked(false) }} toast={toast} />{toasts}</>
 
   const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['insights', BarChart3, 'Insights'], ['plan', Target, 'Plan']]
@@ -144,6 +153,7 @@ function Lock({ settings, onUnlock, toast }) {
   useEffect(() => { if (until) { const t = setInterval(() => { tick(x => x + 1); if (Date.now() > until) setUntil(0) }, 500); return () => clearInterval(t) } }, [until])
 
   async function check(p) {
+    if (!settings.ready) return setPin('') // never compare against the default PIN before the real one has loaded
     const ok = s?.pinHash ? await sha256(p) === s.pinHash : p === (s?.pin || '1234')
     if (ok) {
       if (s && !s.pinHash) db.update('settings', s.id, { pinHash: await sha256(p), pin: null }).catch(() => {}) // migrate old plain PIN
@@ -152,7 +162,8 @@ function Lock({ settings, onUnlock, toast }) {
     const f = fails + 1; setFails(f); setShake(true); setTimeout(() => { setShake(false); setPin('') }, 400)
     if (f >= 5) { setUntil(Date.now() + 30000); setFails(0); toast('Too many attempts — wait 30s', 'error') }
   }
-  const press = k => { if (until) return; const p = (pin + k).slice(0, 4); setPin(p); if (p.length === 4) check(p) }
+  const press = k => { if (until || pin.length >= 4) return; const p = pin + k; setPin(p); if (p.length === 4) check(p) }
+  useEffect(() => { const k = e => /^\d$/.test(e.key) ? press(e.key) : e.key === 'Backspace' && setPin(x => x.length < 4 ? x.slice(0, -1) : x); addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
   async function biometric() {
     try {
       const id = Uint8Array.from(atob(bio.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))

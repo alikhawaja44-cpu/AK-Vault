@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useApp, Field, Input, Select, SimpleForm } from './ui.jsx'
 import * as db from './db.js'
-import { CURRENCIES, sha256, toCSV, parseCSV, today } from './money.js'
+import { CURRENCIES, sha256, toCSV, parseCSV, today, CSV_BOM } from './money.js'
 
 // v11 palettes, kept so the app still feels like yours. text/sub contrast raised for readability.
 export const THEMES = [
@@ -21,7 +21,7 @@ export function applyTheme(t) {
   localStorage.setItem('ak_theme', t.id)
 }
 
-const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); URL.revokeObjectURL(a.href) }
+const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000) }
 const pick = accept => new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => i.files[0]?.text().then(res); i.click() })
 const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
@@ -53,9 +53,8 @@ export function Settings({ lock }) {
 
   async function importCSV() {
     const rows = parseCSV(await pick('.csv,text/csv'))
-    for (const r of rows) r.type === 'income'
-      ? await db.add('credits', { source: r.name, amount: r.amount, date: r.date, accountId: '', note: r.note, tags: r.tags, isRecurring: false, frequency: 'monthly', incomeCategory: r.incomeCategory, accountName: 'Imported' })
-      : await db.add('expenses', { name: r.name, amount: r.amount, date: r.date, accountId: '', category: r.category, customCategoryName: '', note: r.note, tags: r.tags, isRecurring: false, frequency: 'monthly' })
+    await db.addMany('credits', rows.filter(r => r.type === 'income').map(r => ({ source: r.name, amount: r.amount, date: r.date, accountId: '', note: r.note, tags: r.tags, isRecurring: false, frequency: 'monthly', incomeCategory: r.incomeCategory, accountName: 'Imported' })))
+    await db.addMany('expenses', rows.filter(r => r.type === 'expense').map(r => ({ name: r.name, amount: r.amount, date: r.date, accountId: '', category: r.category, customCategoryName: '', note: r.note, tags: r.tags, isRecurring: false, frequency: 'monthly' })))
     toast(`${rows.length} entries imported (balances unchanged)`, 'success')
   }
 
@@ -76,18 +75,18 @@ export function Settings({ lock }) {
       {row('Face ID / fingerprint', <button className={`chip ${bio ? 'on' : ''}`} onClick={toggleBio}>{bio ? 'On' : 'Off'}</button>)}
       {row('Auto-lock', <select className="inp" style={{ width: 120 }} value={autolock} onChange={e => { setAutolock(e.target.value); localStorage.setItem('ak_autolock', e.target.value) }}>{[['5', '5 min'], ['15', '15 min'], ['30', '30 min'], ['0', 'Off']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>)}
       {row('Lock now', <button className="btn sm ghost" onClick={lock}>Lock</button>)}
-      {row('Sign out of this device', <button className="btn sm danger" onClick={() => db.signOut(db.auth)}>Sign out</button>)}
+      {row('Sign out of this device', <button className="btn sm danger" onClick={() => db.signOut()}>Sign out</button>)}
     </div>
     <h3>Data</h3>
     <div className="card">
-      {row('Export CSV (Excel)', <button className="btn sm ghost" onClick={() => download(`ak-vault-${today()}.csv`, toCSV(d.expenses, d.credits, d.accounts), 'text/csv')}>Export</button>)}
+      {row('Export CSV (Excel)', <button className="btn sm ghost" onClick={() => download(`ak-vault-${today()}.csv`, CSV_BOM + toCSV(d.expenses, d.credits, d.accounts), 'text/csv;charset=utf-8')}>Export</button>)}
       {row('Import CSV', <button className="btn sm ghost" onClick={() => importCSV().catch(e => toast(e.message, 'error'))}>Import</button>)}
       {row(<><div>Full backup (JSON)</div><div className="mut">Everything: accounts, goals, debts, settings…</div></>, <button className="btn sm ghost" onClick={() => download(`ak-vault-backup-${today()}.json`, db.backupAll(Object.fromEntries(db.COLLECTIONS.map(c => [c, d[c]]))), 'application/json')}>Backup</button>)}
-      {row('Restore backup', <button className="btn sm ghost" onClick={async () => { try { toast(`${await db.restoreAll(await pick('.json'))} records restored`, 'success') } catch (e) { toast('Not a valid AK Vault backup', 'error') } }}>Restore</button>)}
+      {row(<><div>Restore backup</div><div className="mut">Best on an empty vault: balances go back to the backup's values</div></>, <button className="btn sm ghost" onClick={async () => { try { toast(`${await db.restoreAll(await pick('.json'))} records restored`, 'success') } catch (e) { toast('Not a valid AK Vault backup', 'error') } }}>Restore</button>)}
     </div>
     <h3>WhatsApp auto-entry</h3>
     <div className="card"><p className="sub">Message your AK Vault bot number: <b>1500 petrol HBL</b>, <b>+80000 salary</b>, a payment screenshot, receipt PDF or voice note. Commands: <b>balance</b>, <b>month</b>, <b>bills</b>, <b>undo</b>. Entries from WhatsApp show a 💬 icon.</p></div>
     <h3>About</h3>
-    <div className="card"><p className="sub"><b>AK Vault 12.0</b> · Personal Finance OS. New: secure sign-in, split payments, smart categories, cash-flow forecast, bill calendar, spending calendar, subscription finder, transfer history, offline mode, installable app, full backup, WhatsApp auto-entry.</p></div>
+    <div className="card"><p className="sub"><b>AK Vault 12.0</b> · Personal Finance OS. New: secure sign-in, Zakat calculator, credit cards, WhatsApp debt reminders, lakh/crore amounts, split payments, smart categories, cash-flow forecast, bill calendar, spending calendar, subscription finder, transfer history, offline mode, installable app, full backup, WhatsApp auto-entry.</p></div>
   </>
 }

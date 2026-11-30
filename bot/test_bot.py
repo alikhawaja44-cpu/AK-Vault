@@ -55,6 +55,20 @@ assert not calls
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M2", "text": "undo"}}); time.sleep(0.3)
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
 assert w[0]["currentDocument"] == {"updateTime": "t1"} and w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
+# AI says "ignore" -> nothing saved even if the text has a number
+bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "ignore"}
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "M3", "text": "meeting at 5 tomorrow"}}); time.sleep(0.3)
+assert not any(u.endswith(":commit?key=k") for m, u, b in calls)
+# absurd amount refused; two payments in one screenshot -> two docs
+bot.ai_extract = lambda *a: [{"kind": "expense", "name": "A", "amount": "1,200", "account": "HBL"}, {"kind": "expense", "name": "B", "amount": 300, "account": "HBL"}]
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "M4", "text": "two"}}); time.sleep(0.3)
+assert sum(u.endswith(":commit?key=k") for m, u, b in calls) == 2
+assert "1,200" in [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
+assert "looks wrong" in bot.record("x", "M5", {"kind": "expense", "amount": 1e15}, bot.fs_list("accounts") if False else [{"id": "a1", "name": "HBL"}])
+# duplicate delivery answered once
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "M4", "text": "two"}}); time.sleep(0.3)
+assert not calls
+bot.GEMINI_KEY = ""
 # bills lists due recurring + debts
 bot.fs_list = lambda c: [{"name": "Rent", "amount": 45000, "nextDate": "2000-01-01", "type": "expense"}] if c == "recurring" else [{"person": "Bilal", "amount": 500, "type": "owes_me", "dueDate": "2000-01-02"}]
 out = bot.command("x", "bills")

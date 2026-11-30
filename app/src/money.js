@@ -20,7 +20,7 @@ export const INCOME_CATS = [
   { id: 'investment', name: 'Returns', icon: '📈', color: '#8b5cf6' },
   { id: 'other', name: 'Other', icon: '💰', color: '#64748b' },
 ]
-export const ACCOUNT_TYPES = [{ v: 'bank', e: '🏦', l: 'Bank' }, { v: 'wallet', e: '👛', l: 'Wallet' }, { v: 'cash', e: '💵', l: 'Cash' }, { v: 'saving', e: '🏧', l: 'Savings' }]
+export const ACCOUNT_TYPES = [{ v: 'bank', e: '🏦', l: 'Bank' }, { v: 'wallet', e: '👛', l: 'Wallet' }, { v: 'cash', e: '💵', l: 'Cash' }, { v: 'saving', e: '🏧', l: 'Savings' }, { v: 'credit', e: '💳', l: 'Credit card / loan' }]
 export const INV_TYPES = [{ v: 'stocks', e: '📈', l: 'Stocks' }, { v: 'gold', e: '🥇', l: 'Gold' }, { v: 'real_estate', e: '🏠', l: 'Property' }, { v: 'crypto', e: '₿', l: 'Crypto' }, { v: 'bonds', e: '📜', l: 'Bonds' }, { v: 'business', e: '🏢', l: 'Business' }, { v: 'other', e: '💎', l: 'Other' }]
 export const FREQS = ['daily', 'weekly', 'monthly', 'yearly']
 export const CURRENCIES = [{ code: 'PKR', symbol: 'Rs' }, { code: 'USD', symbol: '$' }, { code: 'EUR', symbol: '€' }, { code: 'GBP', symbol: '£' }, { code: 'INR', symbol: '₹' }, { code: 'AED', symbol: 'د.إ' }, { code: 'SAR', symbol: '﷼' }]
@@ -35,10 +35,12 @@ export const ymd = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth()
 export const today = () => ymd()
 export const parseDay = s => { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1) }
 export const month = s => String(s || '').slice(0, 7)
+// v11 entries sometimes had no date and used createdAt instead.
+export const dateOf = t => t.date || (t.createdAt ? ymd(new Date(t.createdAt)) : '')
 export const addMonths = (ym, n) => { const d = parseDay(ym + '-01'); d.setMonth(d.getMonth() + n); return ymd(d).slice(0, 7) }
 
 export function nextDate(date, freq, anchorDay) {
-  const d = parseDay(date), day = Number(anchorDay) || d.getDate() // anchorDay keeps a 31st rule on month-ends
+  const d = parseDay(date), day = (freq === 'monthly' || freq === 'yearly') && Number(anchorDay) || d.getDate() // anchorDay keeps a 31st rule on month-ends
   if (freq === 'daily') d.setDate(day + 1)
   else if (freq === 'weekly') d.setDate(day + 7)
   else if (freq === 'yearly') d.setFullYear(d.getFullYear() + 1)
@@ -49,6 +51,7 @@ export function nextDate(date, freq, anchorDay) {
 // Every date a rule fires between from and to (inclusive), starting at rule.nextDate.
 export function occurrences(rule, to, cap = 400) {
   const out = []
+  if (!rule.nextDate) return out
   for (let d = rule.nextDate; d && d <= to && out.length < cap; d = nextDate(d, rule.frequency, rule.anchorDay)) out.push(d)
   return out
 }
@@ -83,18 +86,19 @@ export function health({ accounts, expenses, credits, budgets, debts }, now = to
 // Remembers the category last used for a payee name.
 export function categoryMemory(expenses) {
   const m = {}
-  for (const e of [...expenses].sort((a, b) => String(a.date).localeCompare(String(b.date)))) if (e.name) m[e.name.trim().toLowerCase()] = e.category
+  for (const e of [...expenses].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))) if (e.name) m[String(e.name).trim().toLowerCase()] = e.category
   return name => m[String(name || '').trim().toLowerCase()]
 }
 
 // Payees seen in 3+ different months that are not set up as recurring: likely subscriptions/bills.
 export function likelySubscriptions(expenses, recurring) {
   const by = {}
-  for (const e of expenses) { if (e.isRecurring || !e.name) continue; const k = e.name.trim().toLowerCase(); (by[k] ||= { name: e.name, months: new Set(), total: 0, n: 0 }); by[k].months.add(month(e.date)); by[k].total += num(e.amount); by[k].n++ }
-  const known = new Set(recurring.map(r => r.name?.trim().toLowerCase()))
+  for (const e of expenses) { if (e.isRecurring || !e.name) continue; const k = String(e.name).trim().toLowerCase(); (by[k] ||= { name: String(e.name), months: new Set(), total: 0, n: 0 }); by[k].months.add(month(e.date)); by[k].total += num(e.amount); by[k].n++ }
+  const known = new Set(recurring.map(r => String(r.name || '').trim().toLowerCase()))
   return Object.entries(by).filter(([k, v]) => v.months.size >= 3 && !known.has(k)).map(([, v]) => ({ name: v.name, avg: v.total / v.n, months: v.months.size }))
 }
 
+export const CSV_BOM = '\uFEFF' // so Excel shows Urdu text correctly
 const csvCell = v => `"${String(v ?? '').replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` // ' stops Excel running formulas
 export function toCSV(expenses, credits, accounts) {
   const acc = id => accounts.find(a => a.id === id)?.name || ''
@@ -112,9 +116,15 @@ export function parseCSV(text) {
     if (m[3] !== ',') { rows.push(row); row = [] }
   }
   return rows.slice(1).filter(r => r.length >= 4).map(([type, name, amount, date, category, incomeCategory, , tags, note]) => ({
-    type: type?.toLowerCase(), name, amount: Number(amount), date, category: CATS.some(c => c.id === category) ? category : 'other',
-    incomeCategory: INCOME_CATS.some(c => c.id === incomeCategory) ? incomeCategory : 'other', tags: tags ? tags.split(';').filter(Boolean) : [], note: note || '',
+    type: type?.toLowerCase(), name, amount: Number(amount), date, category: CATS.find(c => c.id === category || c.name === category)?.id || 'other', // v11 exported names
+    incomeCategory: INCOME_CATS.find(c => c.id === incomeCategory || c.name === incomeCategory)?.id || 'other', tags: tags ? tags.split(';').filter(Boolean) : [], note: note || '',
   })).filter(r => (r.type === 'income' || r.type === 'expense') && r.name && r.amount > 0 && /^\d{4}-\d{2}-\d{2}/.test(r.date))
+}
+
+// Zakat: 2.5% of zakatable wealth if it is at least the nisab (52.5 tola silver).
+export function zakat(wealth, silverPerTola) {
+  const nisab = 52.5 * num(silverPerTola)
+  return { nisab, due: nisab > 0 && wealth >= nisab ? wealth * 0.025 : 0 }
 }
 
 export async function sha256(s) {
