@@ -1,0 +1,195 @@
+import { useMemo, useState } from 'react'
+import { Plus, Trash2 } from 'lucide-react'
+import { useApp, Head, Field, Input, Select, Seg, SimpleForm, DeleteBtn } from './ui.jsx'
+import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum } from './money.js'
+import * as db from './db.js'
+
+const accOpts = accounts => [{ v: '', l: 'Select account' }, ...accounts.map(a => ({ v: a.id, l: `${a.name}` }))]
+
+function CatGrid({ list, value, onChange }) {
+  return <div className="catgrid">{list.map(c => <button type="button" key={c.id} className={value === c.id ? 'on' : ''} onClick={() => onChange(c.id)}><b>{c.icon}</b>{c.name.split(' ')[0]}</button>)}</div>
+}
+
+// Expense / income (add + edit). kind: 'expenses' | 'credits'
+export function TxForm({ kind: k0 = 'expenses', item, onClose }) {
+  const { d, toast, fmt } = useApp()
+  const [kind, setKind] = useState(k0)
+  const exp = kind === 'expenses'
+  const [v, setV] = useState(() => item ? { ...item, tags: item.tags || [] } : {
+    name: '', source: '', amount: '', date: today(), accountId: d.accounts[0]?.id || '', category: 'food', incomeCategory: 'salary', note: '', tags: [], customCategoryName: '',
+  })
+  const [catTouched, setCatTouched] = useState(!!item)
+  const [tag, setTag] = useState('')
+  const guess = useMemo(() => categoryMemory(d.expenses), [d.expenses])
+  const names = useMemo(() => [...new Set((exp ? d.expenses.map(e => e.name) : d.credits.map(c => c.source)).filter(Boolean))].slice(-200), [exp, d.expenses, d.credits])
+  const set = p => setV(x => ({ ...x, ...p }))
+  const acc = d.accounts.find(a => a.id === v.accountId)
+
+  const onName = name => { set(exp ? { name } : { source: name }); const g = exp && !catTouched && guess(name); if (g) set({ category: g }) }
+  const addTag = () => { const t = tag.trim().replace(/^#/, ''); if (t && !v.tags.includes(t)) set({ tags: [...v.tags, t] }); setTag('') }
+
+  async function submit(e) {
+    e.preventDefault()
+    if (!v.accountId) return toast('Select an account', 'error')
+    const base = { amount: num(v.amount), date: v.date, accountId: v.accountId, note: v.note || '', tags: v.tags, isRecurring: !!item?.isRecurring, frequency: item?.frequency || 'monthly' }
+    const data = exp ? { ...base, name: String(v.name || '').trim(), category: v.category, customCategoryName: v.category === 'other' ? v.customCategoryName || '' : '' }
+      : { ...base, source: String(v.source || '').trim(), incomeCategory: v.incomeCategory, accountName: acc?.name || '' }
+    await db.saveTx(kind, data, item)
+    await db.bumpTags(v.tags.filter(t => !(item?.tags || []).includes(t)), d.tags)
+    const after = num(acc?.balance) + (exp ? -1 : 1) * base.amount + (item && item.accountId === v.accountId ? (exp ? 1 : -1) * num(item.amount) : 0)
+    toast(after < 0 ? `Saved — ${acc.name} is now ${fmt(after)}` : `${exp ? 'Expense' : 'Income'} saved`, after < 0 ? 'warning' : 'success')
+    onClose()
+  }
+
+  return <form onSubmit={submit}>
+    <Head title={item ? 'Edit entry' : 'New entry'} onClose={onClose} />
+    {!item && <Seg value={kind} onChange={setKind} options={[{ v: 'expenses', l: 'Expense' }, { v: 'credits', l: 'Income' }]} />}
+    <Field label="Amount"><Input className="inp num big" style={{ fontSize: 28, fontWeight: 800 }} type="number" step="any" min="0.01" inputMode="decimal" required autoFocus value={v.amount} onChange={e => set({ amount: e.target.value })} /></Field>
+    <Field label={exp ? 'Paid to / for' : 'Source'}><Input list="names" required value={exp ? v.name : v.source} onChange={e => onName(e.target.value)} placeholder={exp ? 'e.g. Imtiaz, Petrol, Netflix' : 'e.g. Salary'} /></Field>
+    <datalist id="names">{names.map(n => <option key={n} value={n} />)}</datalist>
+    <Field label="Category">{exp ? <CatGrid list={CATS} value={v.category} onChange={c => { setCatTouched(true); set({ category: c }) }} /> : <CatGrid list={INCOME_CATS} value={v.incomeCategory} onChange={c => set({ incomeCategory: c })} />}</Field>
+    {exp && v.category === 'other' && <Field label="Custom category name"><Input list="ccats" value={v.customCategoryName} onChange={e => set({ customCategoryName: e.target.value })} /></Field>}
+    <datalist id="ccats">{d.customcats.map(c => <option key={c.id} value={c.name} />)}</datalist>
+    <div className="grid2">
+      <Field label="Account"><Select required value={v.accountId} options={accOpts(d.accounts)} onChange={e => set({ accountId: e.target.value })} /></Field>
+      <Field label="Date"><Input type="date" required value={v.date} onChange={e => set({ date: e.target.value })} /></Field>
+    </div>
+    <Field label="Tags">
+      <div className="row"><Input list="tags" value={tag} onChange={e => setTag(e.target.value)} onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), addTag())} placeholder="Type and press Enter" /><button type="button" className="iconbtn" aria-label="Add tag" onClick={addTag}><Plus size={16} /></button></div>
+      <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>{v.tags.map(t => <button type="button" key={t} className="chip on" onClick={() => set({ tags: v.tags.filter(x => x !== t) })}>#{t} ✕</button>)}</div>
+    </Field>
+    <datalist id="tags">{[...d.tags].sort((a, b) => b.usedCount - a.usedCount).map(t => <option key={t.id} value={t.name} />)}</datalist>
+    <Field label="Note"><Input value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
+    <div className={item ? 'grid2' : ''} style={{ marginTop: 18 }}>
+      {item && <DeleteBtn onDelete={async () => { await db.deleteTx(kind, item); toast('Deleted, balance restored', 'success'); onClose() }} />}
+      <button className="btn full">{item ? 'Update' : 'Save'}</button>
+    </div>
+  </form>
+}
+
+export function SplitForm({ onClose }) {
+  const { d, toast, fmt } = useApp()
+  const [base, setBase] = useState({ name: '', date: today(), accountId: d.accounts[0]?.id || '', note: '' })
+  const [parts, setParts] = useState([{ category: 'groceries', amount: '', name: '' }, { category: 'shopping', amount: '', name: '' }])
+  const total = sum(parts)
+  const setPart = (i, p) => setParts(ps => ps.map((x, j) => j === i ? { ...x, ...p } : x))
+  return <form onSubmit={async e => {
+    e.preventDefault()
+    const ok = parts.filter(p => num(p.amount) > 0)
+    if (!base.accountId || ok.length < 2) return toast('Pick an account and at least 2 parts', 'error')
+    await db.saveSplit({ ...base, tags: ['split'], isRecurring: false, frequency: 'monthly', customCategoryName: '' }, ok)
+    toast(`Split of ${fmt(total)} saved`, 'success'); onClose()
+  }}>
+    <Head title="Split a payment" onClose={onClose} />
+    <p className="mut">One receipt, several categories (e.g. a supermarket bill with groceries + household).</p>
+    <Field label="Paid to"><Input required value={base.name} onChange={e => setBase({ ...base, name: e.target.value })} /></Field>
+    <div className="grid2">
+      <Field label="Account"><Select required value={base.accountId} options={accOpts(d.accounts)} onChange={e => setBase({ ...base, accountId: e.target.value })} /></Field>
+      <Field label="Date"><Input type="date" value={base.date} onChange={e => setBase({ ...base, date: e.target.value })} /></Field>
+    </div>
+    {parts.map((p, i) => <div key={i} className="row" style={{ marginTop: 10 }}>
+      <Select style={{ flex: 1.2 }} value={p.category} options={CATS.map(c => ({ v: c.id, l: `${c.icon} ${c.name}` }))} onChange={e => setPart(i, { category: e.target.value })} />
+      <Input style={{ flex: 1 }} type="number" step="any" min="0" inputMode="decimal" placeholder="Amount" value={p.amount} onChange={e => setPart(i, { amount: e.target.value })} />
+      {parts.length > 2 && <button type="button" className="iconbtn" aria-label="Remove part" onClick={() => setParts(parts.filter((_, j) => j !== i))}><Trash2 size={15} /></button>}
+    </div>)}
+    <button type="button" className="btn ghost sm" style={{ marginTop: 10 }} onClick={() => setParts([...parts, { category: 'other', amount: '', name: '' }])}><Plus size={14} />Add part</button>
+    <button className="btn full" style={{ marginTop: 18 }}>Save split · <span className="num">{fmt(total)}</span></button>
+  </form>
+}
+
+export function TransferForm({ onClose }) {
+  const { d, toast, fmt } = useApp()
+  return <SimpleForm title="Transfer between accounts" onClose={onClose} submit="Transfer"
+    initial={{ from: d.accounts[0]?.id || '', to: d.accounts[1]?.id || '', amount: '', date: today(), note: '' }}
+    fields={[{ k: 'from', label: 'From', options: accOpts(d.accounts), required: true }, { k: 'to', label: 'To', options: accOpts(d.accounts), required: true },
+      { k: 'amount', label: 'Amount', type: 'number', min: '0.01', required: true }, { k: 'date', label: 'Date', type: 'date' }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => {
+      if (v.from === v.to) { toast('Choose two different accounts', 'error'); throw new Error('same') }
+      await db.transfer(v.from, v.to, v.amount, v.note, v.date); toast(`${fmt(v.amount)} moved`, 'success')
+    }} />
+}
+
+export function AccountForm({ item, onClose }) {
+  const { d, toast } = useApp()
+  return <SimpleForm title={item ? 'Edit account' : 'Add account'} onClose={onClose}
+    initial={item || { name: '', balance: '', type: 'bank', color: '#14b8a6' }}
+    fields={[{ k: 'name', label: 'Name (e.g. HBL, JazzCash, Cash)', required: true }, ...(item ? [] : [{ k: 'balance', label: 'Opening balance', type: 'number', required: true }]),
+      { k: 'type', label: 'Type', options: ACCOUNT_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'color', label: 'Colour', type: 'color' }]}
+    onSubmit={async v => { item ? await db.update('accounts', item.id, { name: v.name, type: v.type, color: v.color }) : await db.add('accounts', { ...v, balance: num(v.balance) }); toast('Account saved', 'success') }}
+    onDelete={item && (async () => {
+      const used = [...d.expenses, ...d.credits].filter(t => t.accountId === item.id).length
+      if (used) { toast(`${used} entries use ${item.name}. Move or delete them first.`, 'error'); throw new Error('in use') }
+      await db.remove('accounts', item.id)
+    })} />
+}
+
+export function AdjustForm({ account, onClose }) {
+  const { toast } = useApp()
+  return <SimpleForm title={`Adjust ${account.name}`} onClose={onClose} initial={{ mode: 'set', amount: account.balance }}
+    fields={[{ k: 'mode', label: 'Action', options: [{ v: 'set', l: 'Set exact balance (reconcile with bank)' }, { v: 'in', l: 'Deposit' }, { v: 'out', l: 'Withdraw' }] }, { k: 'amount', label: 'Amount', type: 'number', required: true }]}
+    onSubmit={async v => { v.mode === 'set' ? await db.setBalance(account.id, v.amount) : await db.adjustBalance(account.id, v.mode === 'in' ? num(v.amount) : -num(v.amount)); toast('Balance updated', 'success') }} />
+}
+
+export function DebtForm({ item, onClose }) {
+  const { toast } = useApp()
+  return <SimpleForm title={item ? 'Edit debt' : 'Add debt'} onClose={onClose} initial={item || { person: '', amount: '', type: 'owes_me', note: '', dueDate: '' }}
+    fields={[{ k: 'type', label: 'Type', options: [{ v: 'owes_me', l: 'They owe me' }, { v: 'i_owe', l: 'I owe them' }] }, { k: 'person', label: 'Person', required: true },
+      { k: 'amount', label: 'Amount', type: 'number', min: '0', required: true }, { k: 'dueDate', label: 'Due date', type: 'date' }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => { const x = { person: v.person, type: v.type, note: v.note, dueDate: v.dueDate, amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.add('debts', x); toast('Saved', 'success') }}
+    onDelete={item && (() => db.remove('debts', item.id))} />
+}
+
+export function PayDebtForm({ debt, onClose }) {
+  const { d, toast, fmt } = useApp()
+  return <SimpleForm title={`Payment · ${debt.person}`} onClose={onClose} submit="Record payment" initial={{ amount: debt.amount, accountId: '' }}
+    fields={[{ k: 'amount', label: `Amount (remaining ${fmt(debt.amount)})`, type: 'number', min: '0.01', required: true },
+      { k: 'accountId', label: debt.type === 'i_owe' ? 'Paid from account (optional)' : 'Received into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]}
+    onSubmit={async v => { await db.payDebt(debt, Math.min(num(v.amount), num(debt.amount)), v.accountId); toast('Payment recorded', 'success') }} />
+}
+
+export function InvestmentForm({ item, onClose }) {
+  const { toast } = useApp()
+  return <SimpleForm title={item ? 'Edit investment' : 'Track investment'} onClose={onClose} initial={item || { name: '', value: '', type: 'stocks', note: '' }}
+    fields={[{ k: 'name', label: 'Name', required: true }, { k: 'value', label: 'Current value', type: 'number', required: true }, { k: 'type', label: 'Type', options: INV_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => { const x = { name: v.name, type: v.type, note: v.note, value: num(v.value) }; item ? await db.update('investments', item.id, x) : await db.add('investments', x); toast('Saved', 'success') }}
+    onDelete={item && (() => db.remove('investments', item.id))} />
+}
+
+export function BudgetForm({ item, onClose }) {
+  const { d, toast } = useApp()
+  return <SimpleForm title="Monthly budget" onClose={onClose} initial={item || { category: 'food', limit: '' }}
+    fields={[{ k: 'category', label: 'Category', options: CATS.map(c => ({ v: c.id, l: `${c.icon} ${c.name}` })) }, { k: 'limit', label: 'Monthly limit', type: 'number', min: '1', required: true }]}
+    onSubmit={async v => { const ex = item || d.budgets.find(b => b.category === v.category); ex ? await db.update('budgets', ex.id, { category: v.category, limit: num(v.limit) }) : await db.add('budgets', { category: v.category, limit: num(v.limit) }); toast('Budget saved', 'success') }}
+    onDelete={item && (() => db.remove('budgets', item.id))} />
+}
+
+export function RecurringForm({ item, onClose }) {
+  const { d, toast } = useApp()
+  return <SimpleForm title={item ? 'Edit recurring' : 'Recurring bill / income'} onClose={onClose}
+    initial={item || { name: '', amount: '', accountId: d.accounts[0]?.id || '', type: 'expense', category: 'bills', incomeCategory: 'salary', frequency: 'monthly', nextDate: today(), note: '' }}
+    fields={[{ k: 'type', label: 'Type', options: [{ v: 'expense', l: 'Expense / bill' }, { v: 'income', l: 'Income' }] }, { k: 'name', label: 'Name', required: true },
+      { k: 'amount', label: 'Amount', type: 'number', min: '0.01', required: true }, { k: 'accountId', label: 'Account', options: accOpts(d.accounts), required: true },
+      { k: 'category', label: 'Category (expenses)', options: CATS.map(c => ({ v: c.id, l: `${c.icon} ${c.name}` })) },
+      { k: 'frequency', label: 'Repeats', options: FREQS.map(f => ({ v: f, l: f[0].toUpperCase() + f.slice(1) })) }, { k: 'nextDate', label: 'Next date', type: 'date', required: true }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => { const x = { ...v, amount: num(v.amount), anchorDay: Number(v.nextDate.slice(8, 10)) }; delete x.id; delete x.createdAt; item ? await db.update('recurring', item.id, x) : await db.add('recurring', x); toast('Recurring rule saved — it books itself on the date', 'success') }}
+    onDelete={item && (() => db.remove('recurring', item.id))} />
+}
+
+export function GoalForm({ item, onClose }) {
+  const { d, toast } = useApp()
+  return <SimpleForm title={item ? 'Edit goal' : 'New savings goal'} onClose={onClose}
+    initial={item || { name: '', target: '', icon: '🎯', deadline: '', note: '', accountId: '', deductFromAccount: false }}
+    fields={[{ k: 'icon', label: 'Icon', options: ['🎯', '🏠', '🚗', '💍', '✈️', '📱', '🎓', '💰', '🏖️', '🕋'].map(e => ({ v: e, l: e })) }, { k: 'name', label: 'Goal', required: true },
+      { k: 'target', label: 'Target amount', type: 'number', min: '1', required: true }, { k: 'deadline', label: 'Deadline', type: 'date' },
+      { k: 'accountId', label: 'Savings account (optional)', options: [{ v: '', l: 'None' }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] },
+      { k: 'deductFromAccount', label: 'Deduct contributions from that account', type: 'check' }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => { const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
+    onDelete={item && (() => db.remove('goals', item.id))} />
+}
+
+export function GoalDepositForm({ goal, onClose }) {
+  const { toast, fmt } = useApp()
+  return <SimpleForm title={`Add to ${goal.icon} ${goal.name}`} onClose={onClose} submit="Add" initial={{ amount: '' }}
+    fields={[{ k: 'amount', label: 'Amount (negative to withdraw)', type: 'number', required: true }]}
+    onSubmit={async v => { await db.addToGoal(goal, v.amount); toast(num(goal.saved) + num(v.amount) >= num(goal.target) ? `🎉 ${goal.name} reached!` : `${fmt(v.amount)} added`, 'success') }} />
+}
