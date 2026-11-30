@@ -5,7 +5,7 @@ screenshot, a PDF receipt or a voice note. It records the expense/income in
 AK Vault and adjusts the account balance, exactly like the app does.
 Commands: help, balance, month, undo.  Stdlib only.
 """
-import base64, datetime as dt, hashlib, hmac, json, os, re, threading, time, urllib.error, urllib.request
+import base64, datetime as dt, hashlib, hmac, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ SECRET = E("WEBHOOK_SECRET", "")
 ALLOWED = {re.sub(r"\D", "", n) for n in E("ALLOWED_NUMBERS", "").split(",") if n.strip()}
 GEMINI_KEY = E("GEMINI_API_KEY", "")
 MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flash-lite-latest").split(",") if m.strip()]
+BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
 TZ = ZoneInfo(E("TZ", "Asia/Karachi"))
@@ -39,6 +40,21 @@ def http(method, url, body=None, headers=None, raw=False, timeout=60):
 
 
 # ---------- Firestore REST (typed values) ----------
+_tok = {"id": "", "exp": 0}
+_tok_lock = threading.Lock()
+
+
+def auth():
+    """Bearer header for the bot's Firebase user; empty when no login is configured."""
+    if not BOT_EMAIL: return {}
+    with _tok_lock:
+        if time.time() > _tok["exp"]:
+            r = http("POST", f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={FB_KEY}",
+                     {"email": BOT_EMAIL, "password": BOT_PASSWORD, "returnSecureToken": True})
+            _tok.update(id=r["idToken"], exp=time.time() + int(r.get("expiresIn", 3600)) - 300)
+        return {"Authorization": "Bearer " + _tok["id"]}
+
+
 def enc(v):
     if isinstance(v, bool): return {"booleanValue": v}
     if isinstance(v, (int, float)): return {"doubleValue": float(v)}
@@ -58,14 +74,14 @@ def dec(v):
 def fs_list(col):
     docs, tok = [], ""
     while True:
-        r = http("GET", f"{FS}/ak_vault_{col}?pageSize=300&key={FB_KEY}" + (f"&pageToken={tok}" if tok else ""))
+        r = http("GET", f"{FS}/ak_vault_{col}?pageSize=300&key={FB_KEY}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), headers=auth())
         docs += [{"id": d["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in d.get("fields", {}).items()}} for d in r.get("documents", [])]
         tok = r.get("nextPageToken")
         if not tok: return docs
 
 
 def fs_commit(writes):
-    return http("POST", f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents:commit?key={FB_KEY}", {"writes": writes})
+    return http("POST", f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents:commit?key={FB_KEY}", {"writes": writes}, auth())
 
 
 def balance_write(acc_id, delta):  # atomic increment, safe against the app writing at the same time
@@ -168,7 +184,7 @@ def record(sender, msg_id, tx, accounts, text=""):
 def command(sender, cmd):
     if cmd in ("help", "hi", "menu", "start"):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, a payment screenshot, a receipt PDF or a voice note.\n"
-                "Commands: *balance* · *month* · *undo*")
+                "Commands: *balance* · *month* · *bills* · *undo*")
     if cmd == "balance":
         accs = fs_list("accounts")
         return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
@@ -182,10 +198,28 @@ def command(sender, cmd):
         spent = sum(by.values())
         lines = "\n".join(f"• {c}: {CURRENCY} {v:,.0f}" for c, v in sorted(by.items(), key=lambda x: -x[1]))
         return f"📊 *{m}*\nIncome: {CURRENCY} {inc:,.0f}\nSpent: {CURRENCY} {spent:,.0f}\nNet: {CURRENCY} {inc - spent:,.0f}\n{lines}"
+    if cmd == "bills":
+        now = dt.datetime.now(TZ).date()
+        soon = str(now + dt.timedelta(days=7))
+        rows = sorted((r.get("nextDate", ""), r.get("name"), float(r.get("amount") or 0), r.get("type")) for r in fs_list("recurring")
+                      if not r.get("paused") and r.get("nextDate") and r["nextDate"] <= soon)
+        rows += sorted((d.get("dueDate"), f"{'Pay' if d.get('type') == 'i_owe' else 'Collect from'} {d.get('person')}", float(d.get("amount") or 0), "debt")
+                       for d in fs_list("debts") if not d.get("settled") and d.get("dueDate") and d["dueDate"] <= soon)
+        if not rows: return "✅ Nothing due in the next 7 days."
+        return "📅 *Next 7 days*\n" + "\n".join(f"• {d}{' ⚠️' if d < str(now) else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a, _ in sorted(rows))
     if cmd == "undo":
         if sender not in last: return "Nothing to undo."
-        col, doc_id, acc_id, signed = last.pop(sender)
-        fs_commit([{"delete": f"{DOCS}/ak_vault_{col}/{doc_id}"}, balance_write(acc_id, -signed)])
+        col, doc_id = last.pop(sender)[:2]
+        try:  # reverse what the doc says NOW (it may have been edited or deleted in the app)
+            cur = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
+        except urllib.error.HTTPError as e:
+            if e.code == 404: return "Already removed in the app."
+            raise
+        f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
+        writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}]
+        if f.get("accountId"):
+            writes.append(balance_write(f["accountId"], (1 if col == "expenses" else -1) * float(f.get("amount") or 0)))
+        fs_commit(writes)
         return "↩️ Removed the last entry and restored the balance."
     return None
 
@@ -199,8 +233,8 @@ def handle(ev):
     if ev.get("event") != "messages.upsert" or ev.get("instance") != AKWA_INSTANCE or d.get("fromMe") or d.get("isGroup"):
         return
     sender = d.get("chatPhone") or ""
-    if ALLOWED and sender not in ALLOWED:
-        return  # only the owner's numbers can write to the vault
+    if not ALLOWED or sender not in ALLOWED:
+        return  # fail closed: only the owner's numbers can touch the vault
     text = (d.get("text") or "").strip()
     try:
         out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None

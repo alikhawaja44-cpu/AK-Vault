@@ -8,7 +8,7 @@ Message your bot number and the entry lands in AK Vault (balance adjusted, tagge
 | `+80000 salary Meezan` | Income, Salary, into Meezan |
 | Payment screenshot (JazzCash, Easypaisa, bank app) | Gemini reads the amount, merchant, date and account |
 | Receipt PDF or voice note | Same |
-| `balance` / `month` / `undo` / `help` | Balances, this month's summary, remove the last entry |
+| `balance` / `month` / `bills` / `undo` / `help` | Balances, this month's summary, what's due in 7 days, remove the last entry |
 
 Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (one doc per WhatsApp message).
 
@@ -26,6 +26,8 @@ Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (
    ALLOWED_NUMBERS=92300XXXXXXX        # your personal number, digits only, comma-separate more
    GEMINI_API_KEY=<your free Gemini key>
    DEFAULT_ACCOUNT=HBL                 # used when a message names no account
+   BOT_EMAIL=vault-bot@aknubes.com     # the bot's Firebase user (see ../SECURITY.md)
+   BOT_PASSWORD=<its password>
    ```
 4. **Cloudflare tunnel**: public hostname `vault-bot.aknubes.com` → `http://localhost:3040`.
 5. **AK WA webhook** for instance `vault`: URL `https://vault-bot.aknubes.com/`, secret = `WEBHOOK_SECRET`, event `messages.upsert`.

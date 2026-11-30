@@ -1,0 +1,33 @@
+import assert from 'node:assert'
+import { nextDate, occurrences, forecast, health, categoryMemory, likelySubscriptions, toCSV, parseCSV, sha256 } from './money.js'
+
+assert.equal(nextDate('2026-01-31', 'monthly'), '2026-02-28')
+assert.equal(nextDate('2028-01-31', 'monthly'), '2028-02-29')
+assert.equal(nextDate('2026-12-15', 'monthly'), '2027-01-15')
+assert.equal(nextDate('2026-12-29', 'weekly'), '2027-01-05')
+assert.deepEqual(occurrences({ nextDate: '2026-11-01', frequency: 'weekly' }, '2026-11-20'), ['2026-11-01', '2026-11-08', '2026-11-15'])
+
+const accounts = [{ id: 'a', name: 'HBL', balance: 100000 }]
+const recurring = [{ name: 'Rent', amount: 30000, type: 'expense', frequency: 'monthly', nextDate: '2026-12-01' }, { name: 'Salary', amount: 80000, type: 'income', frequency: 'monthly', nextDate: '2026-12-05' }]
+assert.equal(forecast({ accounts, recurring, expenses: [], credits: [] }, 30, '2026-11-30'), 150000)
+
+const h = health({ accounts, expenses: [{ amount: 50000, date: '2026-11-10', category: 'food' }], credits: [{ amount: 100000, date: '2026-11-01' }], budgets: [{ category: 'food', limit: 40000 }], debts: [] }, '2026-11-30')
+assert.ok(h.score > 50 && h.score <= 100 && h.parts.budget === 0, JSON.stringify(h))
+
+const guess = categoryMemory([{ name: 'KFC', category: 'food', date: '2026-01-01' }, { name: 'kfc ', category: 'shopping', date: '2026-02-01' }])
+assert.equal(guess('Kfc'), 'shopping')
+
+const subs = likelySubscriptions(['2026-08', '2026-09', '2026-10'].map(m => ({ name: 'Netflix', amount: 1100, date: m + '-03' })), [])
+assert.equal(subs[0].name, 'Netflix')
+
+const csv = toCSV([{ name: 'Tea, "chai"', amount: 50, date: '2026-11-01', category: 'food', tags: ['a', 'b'], note: 'x' }], [{ source: 'Salary', amount: 9, date: '2026-11-02', incomeCategory: 'salary' }], [])
+const back = parseCSV(csv)
+assert.equal(back.length, 2)
+assert.equal(back.find(r => r.type === 'expense').name, 'Tea, "chai"')
+assert.deepEqual(back.find(r => r.type === 'expense').tags, ['a', 'b'])
+
+assert.equal(await sha256('1234'), '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4')
+assert.equal(nextDate('2026-02-28', 'monthly', 31), '2026-03-31') // stays on month-end
+assert.equal(forecast({ accounts, recurring: recurring.map(r => ({ ...r, paused: true })), expenses: [], credits: [] }, 30, '2026-11-30'), 100000)
+assert.ok(toCSV([{ name: '=HYPERLINK("x")', amount: 1, date: '2026-01-01' }], [], []).includes(`"'=HYPERLINK`))
+console.log('money.js: all checks passed')
