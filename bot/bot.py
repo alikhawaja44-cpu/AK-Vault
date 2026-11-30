@@ -1,0 +1,250 @@
+"""AK Vault WhatsApp bot: AK WA webhook -> Gemini -> Firestore entry -> WhatsApp reply.
+
+Send the bot number a text ("paid 1500 for petrol from HBL"), a payment
+screenshot, a PDF receipt or a voice note. It records the expense/income in
+AK Vault and adjusts the account balance, exactly like the app does.
+Commands: help, balance, month, undo.  Stdlib only.
+"""
+import base64, datetime as dt, hashlib, hmac, json, os, re, threading, time, urllib.error, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+E = os.environ.get
+PROJECT = E("FIREBASE_PROJECT", "leanaxis-accounts")
+FB_KEY = E("FIREBASE_API_KEY", "")
+AKWA_URL = E("AKWA_URL", "http://ak-wa:8080").rstrip("/")
+AKWA_KEY = E("AKWA_API_KEY", "")
+AKWA_INSTANCE = E("AKWA_INSTANCE", "vault")
+SECRET = E("WEBHOOK_SECRET", "")
+ALLOWED = {re.sub(r"\D", "", n) for n in E("ALLOWED_NUMBERS", "").split(",") if n.strip()}
+GEMINI_KEY = E("GEMINI_API_KEY", "")
+MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flash-lite-latest").split(",") if m.strip()]
+DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
+CURRENCY = E("CURRENCY", "Rs")
+TZ = ZoneInfo(E("TZ", "Asia/Karachi"))
+
+DOCS = f"projects/{PROJECT}/databases/(default)/documents"
+FS = f"https://firestore.googleapis.com/v1/{DOCS}"
+CATS = ["food", "fuel", "bills", "shopping", "entertainment", "health", "education", "travel", "groceries", "other"]
+INCOME_CATS = ["salary", "freelance", "business", "rental", "gift", "investment", "other"]
+last = {}  # sender -> (collection, doc id, account id, signed amount)  ponytail: in-memory, undo lost on restart
+
+
+def http(method, url, body=None, headers=None, raw=False, timeout=60):
+    data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = r.read()
+    return out if raw else json.loads(out or b"{}")
+
+
+# ---------- Firestore REST (typed values) ----------
+def enc(v):
+    if isinstance(v, bool): return {"booleanValue": v}
+    if isinstance(v, (int, float)): return {"doubleValue": float(v)}
+    if v is None: return {"nullValue": None}
+    if isinstance(v, list): return {"arrayValue": {"values": [enc(x) for x in v]}}
+    return {"stringValue": str(v)}
+
+
+def dec(v):
+    k, x = next(iter(v.items()))
+    if k in ("integerValue", "doubleValue"): return float(x)
+    if k == "arrayValue": return [dec(i) for i in x.get("values", [])]
+    if k == "mapValue": return {a: dec(b) for a, b in x.get("fields", {}).items()}
+    return x
+
+
+def fs_list(col):
+    docs, tok = [], ""
+    while True:
+        r = http("GET", f"{FS}/ak_vault_{col}?pageSize=300&key={FB_KEY}" + (f"&pageToken={tok}" if tok else ""))
+        docs += [{"id": d["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in d.get("fields", {}).items()}} for d in r.get("documents", [])]
+        tok = r.get("nextPageToken")
+        if not tok: return docs
+
+
+def fs_commit(writes):
+    return http("POST", f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents:commit?key={FB_KEY}", {"writes": writes})
+
+
+def balance_write(acc_id, delta):  # atomic increment, safe against the app writing at the same time
+    return {"transform": {"document": f"{DOCS}/ak_vault_accounts/{acc_id}",
+                          "fieldTransforms": [{"fieldPath": "balance", "increment": {"doubleValue": float(delta)}}]}}
+
+
+# ---------- AI extraction ----------
+PROMPT = """You turn a personal-finance WhatsApp message (text, payment screenshot, receipt, PDF or voice note) into JSON.
+Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Income categories: {icats}.
+Return ONLY JSON: {{"kind":"expense"|"income"|"ignore","name":short merchant/description,"amount":number,
+"date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","note":short extra detail}}
+Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
+date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
+kind "ignore" if it is not a transaction. Message text: {text}"""
+
+
+def ai_extract(text, media, mime, accounts):
+    parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts],
+                                    cats=CATS, icats=INCOME_CATS, text=text or "(none)")}]
+    if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
+    body = {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
+    err = None
+    for m in MODELS:  # fall back to the next model on quota/overload errors
+        try:
+            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={GEMINI_KEY}", body, timeout=90)
+            return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
+        except Exception as e:
+            err = e
+    raise err
+
+
+def quick_parse(text):
+    """No-AI fallback for plain texts like '1500 petrol' or '+50000 salary'."""
+    m = re.search(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?)", text or "")
+    if not m: return None
+    words = re.sub(re.escape(m.group(0)), " ", text).strip(" -:") or "Expense"
+    low = words.lower()
+    income = bool(m.group(1)) or any(w in low for w in ("salary", "received", "income", "got paid"))
+    keys = {"fuel": ("petrol", "fuel", "uber", "careem", "indrive", "taxi", "bus"), "groceries": ("grocery", "groceries", "mart"),
+            "food": ("food", "lunch", "dinner", "breakfast", "tea", "coffee", "restaurant", "foodpanda"),
+            "bills": ("bill", "electric", "gas", "internet", "mobile", "load", "wapda"), "health": ("doctor", "medicine", "pharmacy"),
+            "shopping": ("shopping", "daraz", "clothes", "shoes"), "travel": ("flight", "hotel", "ticket"), "education": ("fee", "course", "book")}
+    cat = next((c for c, ks in keys.items() if any(k in low for k in ks)), "other")
+    return {"kind": "income" if income else "expense", "name": words[:60], "amount": float(m.group(2).replace(",", "")),
+            "date": str(dt.datetime.now(TZ).date()), "category": "salary" if income and "salary" in low else ("other" if income else cat),
+            "account": "", "note": ""}
+
+
+# ---------- recording ----------
+def pick_account(accounts, name, text=""):
+    named = next((a for a in accounts if a.get("name") and a["name"].lower() in text.lower()), None)
+    if named and not name: return named
+    for want in (name, DEFAULT_ACCOUNT):
+        if want:
+            a = next((a for a in accounts if a.get("name", "").lower() == want.lower()), None) or \
+                next((a for a in accounts if want.lower() in a.get("name", "").lower()), None)
+            if a: return a
+    return accounts[0] if len(accounts) == 1 else None
+
+
+def record(sender, msg_id, tx, accounts, text=""):
+    amt = float(tx.get("amount") or 0)
+    if tx.get("kind") not in ("expense", "income") or amt <= 0:
+        return "🤔 I couldn't find a transaction there. Try: *1500 petrol HBL* or send the payment screenshot."
+    acc = pick_account(accounts, tx.get("account", ""), text)
+    if not acc:
+        return "🏦 Which account? Add it to the message (" + ", ".join(a.get("name", "") for a in accounts) + ") or set DEFAULT_ACCOUNT."
+    try:
+        date = str(dt.date.fromisoformat(str(tx.get("date"))[:10]))
+    except ValueError:
+        date = str(dt.datetime.now(TZ).date())
+    now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    note = ("WhatsApp: " + (tx.get("note") or "")).strip(" :")
+    if tx["kind"] == "expense":
+        col, sign = "expenses", -1
+        cat = tx.get("category") if tx.get("category") in CATS else "other"
+        fields = {"name": tx.get("name") or "Expense", "amount": amt, "date": date, "accountId": acc["id"], "category": cat,
+                  "customCategoryName": "", "note": note, "tags": ["whatsapp"], "isRecurring": False, "frequency": "monthly", "createdAt": now}
+    else:
+        col, sign = "credits", 1
+        cat = tx.get("category") if tx.get("category") in INCOME_CATS else "other"
+        fields = {"source": tx.get("name") or "Income", "amount": amt, "date": date, "accountId": acc["id"], "note": note, "tags": ["whatsapp"],
+                  "isRecurring": False, "frequency": "monthly", "incomeCategory": cat, "accountName": acc.get("name", ""), "createdAt": now}
+    doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]  # same WhatsApp message -> same doc, so webhook retries can't double-book
+    try:
+        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_{col}/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}},
+                    "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)])
+    except urllib.error.HTTPError as e:
+        if e.code in (409, 400) and b"ALREADY_EXISTS" in e.read(): return None  # duplicate delivery, already answered
+        raise
+    last[sender] = (col, doc_id, acc["id"], sign * amt)
+    new_bal = float(acc.get("balance") or 0) + sign * amt
+    icon = "🔴" if sign < 0 else "🟢"
+    warn = "\n⚠️ Balance is now negative." if new_bal < 0 else ""
+    return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {CURRENCY} {amt:,.0f}\n"
+            f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {CURRENCY} {new_bal:,.0f}{warn}\n_Reply *undo* to remove._")
+
+
+def command(sender, cmd):
+    if cmd in ("help", "hi", "menu", "start"):
+        return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, a payment screenshot, a receipt PDF or a voice note.\n"
+                "Commands: *balance* · *month* · *undo*")
+    if cmd == "balance":
+        accs = fs_list("accounts")
+        return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
+               f"\n*Total: {CURRENCY} {sum(float(a.get('balance') or 0) for a in accs):,.0f}*"
+    if cmd == "month":
+        m = dt.datetime.now(TZ).strftime("%Y-%m")
+        ex = [e for e in fs_list("expenses") if str(e.get("date", "")).startswith(m)]  # ponytail: full scan, use a Firestore query past ~5k entries
+        inc = sum(float(c.get("amount") or 0) for c in fs_list("credits") if str(c.get("date", "")).startswith(m))
+        by = {}
+        for e in ex: by[e.get("category", "other")] = by.get(e.get("category", "other"), 0) + float(e.get("amount") or 0)
+        spent = sum(by.values())
+        lines = "\n".join(f"• {c}: {CURRENCY} {v:,.0f}" for c, v in sorted(by.items(), key=lambda x: -x[1]))
+        return f"📊 *{m}*\nIncome: {CURRENCY} {inc:,.0f}\nSpent: {CURRENCY} {spent:,.0f}\nNet: {CURRENCY} {inc - spent:,.0f}\n{lines}"
+    if cmd == "undo":
+        if sender not in last: return "Nothing to undo."
+        col, doc_id, acc_id, signed = last.pop(sender)
+        fs_commit([{"delete": f"{DOCS}/ak_vault_{col}/{doc_id}"}, balance_write(acc_id, -signed)])
+        return "↩️ Removed the last entry and restored the balance."
+    return None
+
+
+def reply(number, text):
+    http("POST", f"{AKWA_URL}/api/v1/message/{AKWA_INSTANCE}/text", {"number": number, "text": text}, {"apikey": AKWA_KEY})
+
+
+def handle(ev):
+    d = ev.get("data") or {}
+    if ev.get("event") != "messages.upsert" or ev.get("instance") != AKWA_INSTANCE or d.get("fromMe") or d.get("isGroup"):
+        return
+    sender = d.get("chatPhone") or ""
+    if ALLOWED and sender not in ALLOWED:
+        return  # only the owner's numbers can write to the vault
+    text = (d.get("text") or "").strip()
+    try:
+        out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None
+        if out is None:
+            media, mime = None, d.get("mimetype") or ""
+            if d.get("mediaUrl"):
+                u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
+                media = http("GET", u, headers={"apikey": AKWA_KEY}, raw=True)
+            if not media and not text:
+                return
+            accounts = fs_list("accounts")
+            tx = None
+            if GEMINI_KEY:
+                try:
+                    tx = ai_extract(text, media, mime, accounts)
+                    tx = tx[0] if isinstance(tx, list) and tx else tx  # model sometimes wraps it in a list
+                except Exception as e:
+                    print("ai failed:", repr(e), flush=True)
+            if not isinstance(tx, dict) or tx.get("kind") == "ignore":
+                tx = quick_parse(text) or tx
+            out = record(sender, d.get("id") or str(time.time()), tx or {}, accounts, text)
+        if out: reply(sender, out)
+    except Exception as e:
+        print("error:", repr(e), flush=True)
+        try: reply(sender, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
+        except Exception: pass
+
+
+class Hook(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        ts = self.headers.get("X-AKWA-Timestamp", "")
+        want = "sha256=" + hmac.new(SECRET.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+        if not SECRET or not hmac.compare_digest(want, self.headers.get("X-AKWA-Signature", "")) or not ts.isdigit() or abs(time.time() - int(ts)) > 600:
+            self.send_response(401); self.end_headers(); return
+        self.send_response(200); self.end_headers()  # ack fast; AK WA retries otherwise
+        threading.Thread(target=handle, args=(json.loads(body),), daemon=True).start()
+
+    def log_message(self, *a): pass
+
+
+if __name__ == "__main__":
+    print("AK Vault bot listening on :8080", flush=True)
+    ThreadingHTTPServer(("", 8080), Hook).serve_forever()

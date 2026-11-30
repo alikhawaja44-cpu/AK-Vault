@@ -1,0 +1,34 @@
+# AK Vault WhatsApp bot
+
+Message your bot number and the entry lands in AK Vault (balance adjusted, tagged `whatsapp`).
+
+| You send | Result |
+|---|---|
+| `1500 petrol HBL` | Expense, Fuel, from HBL |
+| `+80000 salary Meezan` | Income, Salary, into Meezan |
+| Payment screenshot (JazzCash, Easypaisa, bank app) | Gemini reads the amount, merchant, date and account |
+| Receipt PDF or voice note | Same |
+| `balance` / `month` / `undo` / `help` | Balances, this month's summary, remove the last entry |
+
+Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (one doc per WhatsApp message).
+
+## Deploy on jin (Coolify)
+
+1. **AK WA**: create a new instance named `vault`, scan the QR with the bot's WhatsApp number.
+2. **Coolify** → New Resource → this repo → Build pack *Dockerfile*, Base directory `/bot`, port `8080`, map to `127.0.0.1:3040`.
+3. **Env vars**:
+   ```
+   FIREBASE_API_KEY=<apiKey from the app's Firebase config>
+   AKWA_URL=https://wa.aknubes.com
+   AKWA_API_KEY=<the vault instance token>
+   AKWA_INSTANCE=vault
+   WEBHOOK_SECRET=<any 32 random chars>
+   ALLOWED_NUMBERS=92300XXXXXXX        # your personal number, digits only, comma-separate more
+   GEMINI_API_KEY=<your free Gemini key>
+   DEFAULT_ACCOUNT=HBL                 # used when a message names no account
+   ```
+4. **Cloudflare tunnel**: public hostname `vault-bot.aknubes.com` → `http://localhost:3040`.
+5. **AK WA webhook** for instance `vault`: URL `https://vault-bot.aknubes.com/`, secret = `WEBHOOK_SECRET`, event `messages.upsert`.
+6. Send `help` to the bot number from your phone.
+
+Test locally: `python3 test_bot.py`.
