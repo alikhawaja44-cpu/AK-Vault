@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { Home as HomeI, List, BarChart3, Target, Landmark, Plus, Bell, Eye, EyeOff, Settings as Gear, Delete, Fingerprint } from 'lucide-react'
+import { Home as HomeI, List, BarChart3, Target, HandCoins, Plus, Bell, Eye, EyeOff, Settings as Gear, Delete, Fingerprint } from 'lucide-react'
 import { Ctx, useApp as useCtx, useToasts, useSheet, Head, Field, Input } from './ui.jsx'
 import { Home, History, Insights, Plan, Wealth } from './views.jsx'
 import { Settings, THEMES, applyTheme } from './settings.jsx'
@@ -46,7 +46,7 @@ function Vault({ user }) {
   const [toast, toasts] = useToasts()
   const [open, close, sheet] = useSheet()
   const [locked, setLocked] = useState(true)
-  const [tab, setTab] = useState('home'), [histTab, setHistTab] = useState('all')
+  const [tab, setTab] = useState('home'), [histTab, setHistTab] = useState('all'), [wealthTab, setWealthTab] = useState('debts')
   const [hide, setHide] = useState(() => localStorage.getItem('ak_hide') === '1')
   const [currency, setCurrency] = useState(() => CURRENCIES.find(c => c.code === localStorage.getItem('ak_currency')) || CURRENCIES[0])
   const [name, setName] = useState(() => localStorage.getItem('ak_profile_name') || 'AK')
@@ -101,20 +101,20 @@ function Vault({ user }) {
     return out
   }, [d, fmt])
 
-  const go = (t, h) => { setTab(t); if (h) setHistTab(h); scrollTo(0, 0) }
+  const go = (t, h) => { setTab(t); if (h) t === 'wealth' ? setWealthTab(h) : setHistTab(h); scrollTo(0, 0) }
   const ctx = { d, fmt, toast, open, close, user, currency, setCurrency, name, setName, hide }
 
   if (denied === 'permission-denied' && !user) return <Login />
   if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut()}>Sign out</button></div>
   if (locked) return <><Lock settings={raw.settings} onUnlock={() => { last.current = Date.now(); setLocked(false) }} toast={toast} />{toasts}</>
 
-  const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['insights', BarChart3, 'Insights'], ['plan', Target, 'Plan']]
+  const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['wealth', HandCoins, 'Debts'], ['plan', Target, 'Plan']]
   return <Ctx.Provider value={ctx}>
     <div className="shell">
       <div className="top">
         <div><div className="mut">{new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening'}</div><h1>{name}</h1></div>
         <div className="row" style={{ gap: 8 }}>
-          <button className="iconbtn" aria-label="Wealth" onClick={() => go('wealth')}><Landmark size={18} /></button>
+          <button className="iconbtn" aria-label="Insights" onClick={() => go('insights')}><BarChart3 size={18} /></button>
           <button className="iconbtn" aria-label={hide ? 'Show amounts' : 'Hide amounts'} onClick={() => { setHide(!hide); localStorage.setItem('ak_hide', hide ? '0' : '1') }}>{hide ? <EyeOff size={18} /> : <Eye size={18} />}</button>
           <button className="iconbtn" aria-label="Alerts" onClick={() => open(<><Head title="Alerts" onClose={close} />{alerts.length ? alerts.map(([i, t], k) => <div key={k} className="item"><div className="ico">{i}</div><div className="grow sub">{t}</div></div>) : <p className="sub">All clear ✨</p>}</>)}><Bell size={18} />{alerts.length > 0 && <span className="badge">{alerts.length}</span>}</button>
           <button className="iconbtn" aria-label="Settings" onClick={() => go('settings')}><Gear size={18} /></button>
@@ -125,7 +125,7 @@ function Vault({ user }) {
         {tab === 'history' && <History key={histTab} initialTab={histTab} />}
         {tab === 'insights' && <Insights />}
         {tab === 'plan' && <Plan />}
-        {tab === 'wealth' && <Wealth />}
+        {tab === 'wealth' && <Wealth key={wealthTab} initial={wealthTab} />}
         {tab === 'settings' && <Settings lock={() => setLocked(true)} />}
       </>}
     </div>

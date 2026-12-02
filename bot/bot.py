@@ -79,7 +79,7 @@ def fs_list(col):
     docs, tok = [], ""
     while True:
         r = http("GET", f"{FS}/ak_vault_{col}?pageSize=300&key={FB_KEY}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), headers=auth())
-        docs += [{"id": d["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in d.get("fields", {}).items()}} for d in r.get("documents", [])]
+        docs += [{"id": d["name"].rsplit("/", 1)[1], "_ut": d.get("updateTime"), **{k: dec(v) for k, v in d.get("fields", {}).items()}} for d in r.get("documents", [])]
         tok = r.get("nextPageToken")
         if not tok: return docs
 
@@ -96,15 +96,17 @@ def balance_write(acc_id, delta):  # atomic increment, safe against the app writ
 # ---------- AI extraction ----------
 PROMPT = """You turn a personal-finance WhatsApp message (text, payment screenshot, receipt, PDF or voice note) into JSON.
 Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Income categories: {icats}.
-Return ONLY JSON: {{"kind":"expense"|"income"|"ignore","name":short merchant/description,"amount":number,
-"date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","note":short extra detail}}
+People with open debts: {people}.
+Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ignore","name":short merchant/description,"amount":number,
+"date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
+"lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
 kind "ignore" if it is not a transaction; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
 
 
-def ai_extract(text, media, mime, accounts):
-    parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts],
+def ai_extract(text, media, mime, accounts, people=()):
+    parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
                                     cats=CATS, icats=INCOME_CATS, text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     body = {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
@@ -147,14 +149,22 @@ def pick_account(accounts, name, text=""):
     return accounts[0] if len(accounts) == 1 else None
 
 
-def record(sender, msg_id, tx, accounts, text=""):
+def match_debt(debts, person, dtype):
+    p = str(person or "").strip().lower()
+    if len(p) < 2: return None
+    hits = [d for d in debts if d.get("type") == dtype and not d.get("settled") and float(d.get("amount") or 0) > 0
+            and (p in str(d.get("person", "")).lower() or str(d.get("person", "")).lower() in p)]
+    return sorted(hits, key=lambda d: str(d.get("dueDate") or "9999"))[0] if hits else None
+
+
+def record(sender, msg_id, tx, accounts, text="", debts=()):
     try:
         amt = float(re.sub(r"[^\d.]", "", str(tx.get("amount") or 0)) or 0)
     except ValueError:
         amt = 0
-    if tx.get("kind") in ("expense", "income") and not amt <= MAX_AMOUNT:
+    if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
-    if tx.get("kind") not in ("expense", "income") or not amt > 0:
+    if tx.get("kind") not in ("expense", "income", "lend", "borrow") or not amt > 0:
         return "🤔 I couldn't find a transaction there. Try: *1500 petrol HBL* or send the payment screenshot."
     acc = pick_account(accounts, tx.get("account", ""), text)
     if not acc:
@@ -168,6 +178,12 @@ def record(sender, msg_id, tx, accounts, text=""):
     tx["name"], tx["note"] = str(tx.get("name") or "")[:80], str(tx.get("note") or "")[:200]
     now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     note = ("WhatsApp: " + (tx.get("note") or "")).strip(" :")
+    doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]  # same WhatsApp message -> same doc, so retries can't double-book
+    person = str(tx.get("person") or "").strip()[:60]
+    # Money to/from a person you have an open debt with = a repayment, not an expense/income.
+    debt = match_debt(debts, person, "i_owe") if tx["kind"] == "expense" else match_debt(debts, person, "owes_me") if tx["kind"] == "income" else None
+    if debt or tx["kind"] in ("lend", "borrow"):
+        return record_debt(sender, doc_id, tx["kind"], debt, person, amt, acc, date, note, now)
     if tx["kind"] == "expense":
         col, sign = "expenses", -1
         cat = tx.get("category") if tx.get("category") in CATS else "other"
@@ -178,13 +194,9 @@ def record(sender, msg_id, tx, accounts, text=""):
         cat = tx.get("category") if tx.get("category") in INCOME_CATS else "other"
         fields = {"source": tx.get("name") or "Income", "amount": amt, "date": date, "accountId": acc["id"], "note": note, "tags": ["whatsapp"],
                   "isRecurring": False, "frequency": "monthly", "incomeCategory": cat, "accountName": acc.get("name", ""), "createdAt": now}
-    doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]  # same WhatsApp message -> same doc, so webhook retries can't double-book
-    try:
-        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_{col}/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}},
-                    "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)])
-    except urllib.error.HTTPError as e:
-        if e.code in (409, 400) and b"ALREADY_EXISTS" in e.read(): return None  # duplicate delivery, already answered
-        raise
+    if not commit_once([{"update": {"name": f"{DOCS}/ak_vault_{col}/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}},
+                         "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)]):
+        return None  # duplicate delivery, already answered
     last[sender] = (col, doc_id, acc["id"], sign * amt)
     new_bal = float(acc.get("balance") or 0) + sign * amt
     icon = "🔴" if sign < 0 else "🟢"
@@ -193,9 +205,46 @@ def record(sender, msg_id, tx, accounts, text=""):
             f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {CURRENCY} {new_bal:,.0f}{warn}\n_Reply *undo* to remove._")
 
 
+def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
+    if kind in ("lend", "borrow"):
+        if not person: return "🤝 Who was it? e.g. *lent 5000 to Bilal*."
+        dtype, delta = ("owes_me", -amt) if kind == "lend" else ("i_owe", amt)  # lending: money leaves your account
+        fields = {"person": person, "amount": amt, "type": dtype, "note": note, "dueDate": "", "accountId": acc["id"], "createdAt": now}
+        create = {"update": {"name": f"{DOCS}/ak_vault_debts/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}}, "currentDocument": {"exists": False}}
+        if not commit_once([create, balance_write(acc["id"], delta)]): return None
+        last[sender] = ("debts", doc_id)
+        return (f"🤝 *{'Lent to' if kind == 'lend' else 'Borrowed from'} {person}* · {CURRENCY} {amt:,.0f}\n🏦 {acc.get('name')} {'−' if delta < 0 else '+'}{CURRENCY} {amt:,.0f}\n"
+                f"_Shows under Debts. Reply *undo* to remove._")
+    pay = min(amt, float(debt.get("amount") or 0))
+    left = float(debt.get("amount") or 0) - pay
+    delta = -pay if debt["type"] == "i_owe" else pay
+    dfields = {"amount": enc(left), **({"settled": enc(True), "settledAt": enc(now)} if left <= 0 else {})}
+    writes = [{"update": {"name": f"{DOCS}/ak_vault_debtpayments/{doc_id}", "fields": {k: enc(v) for k, v in {
+                  "debtId": debt["id"], "person": debt.get("person", ""), "amount": pay, "date": date, "accountId": acc["id"], "accountDelta": delta, "note": note, "createdAt": now}.items()}},
+               "currentDocument": {"exists": False}},
+              {"update": {"name": f"{DOCS}/ak_vault_debts/{debt['id']}", "fields": dfields}, "updateMask": {"fieldPaths": list(dfields)},
+               **({"currentDocument": {"updateTime": debt["_ut"]}} if debt.get("_ut") else {})},  # fails if the debt changed meanwhile
+              balance_write(acc["id"], delta)]
+    if not commit_once(writes): return None
+    last[sender] = ("debtpayments", doc_id)
+    extra = f"\n➕ {CURRENCY} {amt - pay:,.0f} was more than the debt and was not recorded." if amt > pay else ""
+    return (f"🤝 *{'Paid' if debt['type'] == 'i_owe' else 'Received from'} {debt.get('person')}* · {CURRENCY} {pay:,.0f}\n"
+            f"{'✅ Fully settled!' if left <= 0 else f'Still {CURRENCY} {left:,.0f} left'} · 🏦 {acc.get('name')}{extra}\n_Reply *undo* to remove._")
+
+
+def commit_once(writes):
+    """Commit; False if this exact message was already saved (webhook retry)."""
+    try:
+        fs_commit(writes); return True
+    except urllib.error.HTTPError as e:
+        if e.code in (409, 400) and b"ALREADY_EXISTS" in e.read(): return False
+        raise
+
+
 def command(sender, cmd):
     if cmd in ("help", "hi", "menu", "start"):
-        return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, a payment screenshot, a receipt PDF or a voice note.\n"
+        return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, a payment screenshot, a receipt PDF or a voice note.\n"
+                "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Commands: *balance* · *month* · *bills* · *undo*")
     if cmd == "balance":
         accs = fs_list("accounts")
@@ -229,8 +278,13 @@ def command(sender, cmd):
             raise
         f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
         writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}]
-        if f.get("accountId"):
-            writes.append(balance_write(f["accountId"], (1 if col == "expenses" else -1) * float(f.get("amount") or 0)))
+        a = float(f.get("amount") or 0)
+        back = {"expenses": a, "credits": -a, "debts": a if f.get("type") == "owes_me" else -a, "debtpayments": -float(f.get("accountDelta") or 0)}[col]
+        if col == "debtpayments" and f.get("debtId"):  # put the amount back on the debt and reopen it
+            writes.append({"transform": {"document": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fieldTransforms": [{"fieldPath": "amount", "increment": {"doubleValue": a}}]}})
+            writes.append({"update": {"name": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fields": {"settled": enc(False)}}, "updateMask": {"fieldPaths": ["settled"]}})
+        if f.get("accountId") and back:
+            writes.append(balance_write(f["accountId"], back))
         fs_commit(writes)
         return "↩️ Removed the last entry and restored the balance."
     return None
@@ -269,10 +323,11 @@ def handle(ev):
             if not media and not text:
                 return
             accounts = fs_list("accounts")
+            debts = [x for x in fs_list("debts") if not x.get("settled")]
             tx = None
             if GEMINI_KEY:
                 try:
-                    tx = ai_extract(text, media, mime, accounts)
+                    tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}))
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
@@ -280,7 +335,7 @@ def handle(ev):
             if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
                 items = [quick_parse(text) or {}]
             base = d.get("id") or str(time.time())
-            out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text) for i, x in enumerate(items[:10]))))
+            out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts) for i, x in enumerate(items[:10]))))
         if out: reply(sender, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
