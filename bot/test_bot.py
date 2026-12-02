@@ -8,8 +8,16 @@ ACCS = {"documents": [{"name": "x/ak_vault_accounts/a1", "fields": {"name": {"st
                       {"name": "x/ak_vault_accounts/a2", "fields": {"name": {"stringValue": "JazzCash"}, "balance": {"doubleValue": 500}}}]}
 
 
+STATE = {}
 def fake(method, url, body=None, headers=None, raw=False, timeout=60):
     calls.append((method, url, body))
+    for w in (body or {}).get("writes", []) if isinstance(body, dict) else []:
+        if "ak_vault_botstate/" in w.get("update", {}).get("name", ""): STATE[w["update"]["name"].rsplit("/", 1)[1]] = w["update"]
+        if "ak_vault_botstate/" in w.get("delete", ""): STATE.pop(w["delete"].rsplit("/", 1)[1], None)
+    if method == "GET" and "ak_vault_botstate/" in url:
+        k = url.split("ak_vault_botstate/")[1].split("?")[0]
+        if k not in STATE: raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+        return STATE[k]
     return ACCS if "ak_vault_accounts?" in url else DOC if method == "GET" and "/ak_vault_expenses/wa_" in url else {}
 
 
@@ -54,7 +62,7 @@ assert not calls
 # undo reverses the balance
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M2", "text": "undo"}}); time.sleep(0.3)
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
-assert w[0]["currentDocument"] == {"updateTime": "t1"} and w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
+assert w[0]["currentDocument"] == {"updateTime": "t1"} and "ak_vault_botstate/" in w[1]["delete"] and w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
 # AI says "ignore" -> nothing saved even if the text has a number
 bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "ignore"}
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M3", "text": "meeting at 5 tomorrow"}}); time.sleep(0.3)
@@ -62,7 +70,7 @@ assert not any(u.endswith(":commit?key=k") for m, u, b in calls)
 # absurd amount refused; two payments in one screenshot -> two docs
 bot.ai_extract = lambda *a: [{"kind": "expense", "name": "A", "amount": "1,200", "account": "HBL"}, {"kind": "expense", "name": "B", "amount": 300, "account": "HBL"}]
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M4", "text": "two"}}); time.sleep(0.3)
-assert sum(u.endswith(":commit?key=k") for m, u, b in calls) == 2
+assert sum(u.endswith(":commit?key=k") and "ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls) == 2
 assert "1,200" in [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
 assert "looks wrong" in bot.record("x", "M5", {"kind": "expense", "amount": 1e15}, bot.fs_list("accounts") if False else [{"id": "a1", "name": "HBL"}])
 # duplicate delivery answered once
@@ -91,14 +99,19 @@ w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
 assert w[0]["update"]["fields"]["type"] == {"stringValue": "owes_me"} and w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": -5000.0}
 # undo a debt payment: restores debt + balance
 PAY = {"name": "x/ak_vault_debtpayments/p", "updateTime": "t9", "fields": {"amount": {"doubleValue": 3000}, "accountId": {"stringValue": "a1"}, "debtId": {"stringValue": "d1"}, "accountDelta": {"doubleValue": -3000}}}
-bot.last["x"] = ("debtpayments", "p")
-old_http = bot.http; bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: (calls.append((m, u, b)), PAY if m == "GET" else {})[1]
+old_http = bot.http
+bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: (calls.append((m, u, b)), {"fields": {"col": {"stringValue": "debtpayments"}, "id": {"stringValue": "p"}}} if "botstate" in u and m == "GET" else PAY if m == "GET" else {})[1]
 calls.clear(); assert "Removed" in bot.command("x", "undo")
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
-assert w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0} and w[3]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0}
+assert w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0} and w[4]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0}
 bot.http = old_http
 # bills lists due recurring + debts
 bot.fs_list = lambda c: [{"name": "Rent", "amount": 45000, "nextDate": "2000-01-01", "type": "expense"}] if c == "recurring" else [{"person": "Bilal", "amount": 500, "type": "owes_me", "dueDate": "2000-01-02"}]
 out = bot.command("x", "bills")
 assert "Rent" in out and "Collect from Bilal" in out and "⚠️" in out, out
+# serverless mode answers only after the work is done
+bot.SYNC = True; calls.clear()
+assert post({**msg, "data": {**msg["data"], "id": "S1", "text": "help"}}) == 200
+assert any("/message/vault/text" in u for m, u, b in calls)  # reply sent before the 200
+bot.SYNC = False
 print("all checks passed")
