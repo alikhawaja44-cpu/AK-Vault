@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect } from 'react'
 import { X } from 'lucide-react'
 
 export const Ctx = createContext(null)
@@ -19,6 +19,7 @@ export function useToasts() {
 export function useSheet() {
   const [node, setNode] = useState(null)
   const close = useCallback(() => setNode(null), [])
+  useEffect(() => { if (!node) return; const k = e => e.key === 'Escape' && close(); addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [node, close])
   const view = node && (
     <div className="sheet-bg" onMouseDown={e => e.target === e.currentTarget && close()}>
       <div className="sheet" role="dialog" aria-modal="true">{node}</div>
@@ -27,7 +28,7 @@ export function useSheet() {
 }
 
 export function Head({ title, onClose }) {
-  return <div className="row between" style={{ marginBottom: 6 }}><h2>{title}</h2><button className="iconbtn" aria-label="Close" onClick={onClose}><X size={18} /></button></div>
+  return <div className="row between" style={{ marginBottom: 6 }}><h2>{title}</h2><button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><X size={18} /></button></div>
 }
 
 export const Field = ({ label, children }) => <label className="f"><span>{label}</span>{children}</label>
@@ -48,7 +49,7 @@ export function DeleteBtn({ onDelete, label = 'Delete' }) {
 export function SimpleForm({ title, fields, initial, submit = 'Save', onSubmit, onClose, onDelete }) {
   const [v, setV] = useState(initial)
   const [busy, setBusy] = useState(false)
-  return <form onSubmit={async e => { e.preventDefault(); setBusy(true); try { await onSubmit(v); onClose() } finally { setBusy(false) } }}>
+  return <form onSubmit={async e => { e.preventDefault(); setBusy(true); try { await onSubmit(v); onClose() } catch (x) { console.warn(x.message) /* handler already showed a toast */ } finally { setBusy(false) } }}>
     <Head title={title} onClose={onClose} />
     {fields.map(f => <Field key={f.k} label={f.label}>
       {f.options ? <Select value={v[f.k] ?? ''} options={f.options} required={f.required} onChange={e => setV({ ...v, [f.k]: e.target.value })} />
@@ -56,7 +57,7 @@ export function SimpleForm({ title, fields, initial, submit = 'Save', onSubmit, 
           : <Input type={f.type || 'text'} inputMode={f.type === 'number' ? 'decimal' : undefined} step={f.type === 'number' ? 'any' : undefined} min={f.min} required={f.required} placeholder={f.placeholder} value={v[f.k] ?? ''} onChange={e => setV({ ...v, [f.k]: e.target.value })} />}
     </Field>)}
     <div className={onDelete ? 'grid2' : ''} style={{ marginTop: 18 }}>
-      {onDelete && <DeleteBtn onDelete={async () => { await onDelete(); onClose() }} />}
+      {onDelete && <DeleteBtn onDelete={async () => { try { await onDelete(); onClose() } catch (x) { console.warn(x.message) } }} />}
       <button className="btn full" disabled={busy}>{busy ? 'Saving…' : submit}</button>
     </div>
   </form>

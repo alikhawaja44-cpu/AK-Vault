@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app'
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc } from 'firebase/firestore'
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from 'firebase/auth'
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, clearIndexedDbPersistence, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc } from 'firebase/firestore'
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut as fbSignOut, sendPasswordResetEmail } from 'firebase/auth'
 import { useEffect, useState } from 'react'
 import { num, today, nextDate } from './money.js'
 
@@ -9,9 +9,14 @@ const app = initializeApp({
   apiKey: 'AIzaSyAOFOgjdbdoUYBTldXOEEG636q1EM8EBfc', authDomain: 'leanaxis-accounts.firebaseapp.com', projectId: 'leanaxis-accounts',
   storageBucket: 'leanaxis-accounts.firebasestorage.app', messagingSenderId: '855221056961', appId: '1:855221056961:web:b4129012fa0f56f58a6b40',
 })
-export const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }) // works offline, syncs later
+export const db = initializeFirestore(app, { ignoreUndefinedProperties: true, localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }) // works offline, syncs later
 export const auth = getAuth(app)
-export { onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail }
+export { onAuthStateChanged, signInWithEmailAndPassword, sendPasswordResetEmail }
+// Sign out AND wipe this device's offline copy (shared phones/laptops).
+export async function signOut() {
+  await fbSignOut(auth); await terminate(db).catch(() => {}); await clearIndexedDbPersistence(db).catch(() => {})
+  Object.keys(localStorage).filter(k => k.startsWith('ak_')).forEach(k => localStorage.removeItem(k)); location.reload()
+}
 
 const P = 'ak_vault_'
 export const COLLECTIONS = ['accounts', 'expenses', 'credits', 'debts', 'investments', 'settings', 'budgets', 'tags', 'recurring', 'goals', 'customcats', 'nwhistory', 'debtpayments', 'transfers']
@@ -38,11 +43,16 @@ const bal = (b, accountId, delta) => accountId && delta && known.has(accountId) 
 // kind: 'expenses' | 'credits'. Writes the entry and moves the account balance in ONE batch (atomic).
 // old = the entry being edited: its effect is reversed first.
 export async function saveTx(kind, data, old) {
-  const sign = kind === 'expenses' ? -1 : 1, b = writeBatch(db), amount = num(data.amount)
-  if (old) { bal(b, old.accountId, -sign * num(old.amount)); b.update(ref(kind, old.id), { ...data, amount, updatedAt: now() }) }
-  else b.set(ref(kind), { ...data, amount, createdAt: now() })
-  bal(b, data.accountId, sign * amount)
-  await b.commit()
+  const sign = kind === 'expenses' ? -1 : 1, amount = num(data.amount)
+  if (!old) { const b = writeBatch(db); b.set(ref(kind), { ...data, amount, createdAt: now() }); bal(b, data.accountId, sign * amount); return b.commit() }
+  // Edit: reverse what is stored NOW (another device may have changed it), not the copy on screen.
+  await runTransaction(db, async tx => {
+    const cur = (await tx.get(ref(kind, old.id))).data()
+    if (!cur) throw new Error('This entry was deleted on another device')
+    bal(tx, cur.accountId, -sign * num(cur.amount))
+    tx.update(ref(kind, old.id), { ...data, amount, updatedAt: now() })
+    bal(tx, data.accountId, sign * amount)
+  })
 }
 
 export async function deleteTx(kind, t) {
@@ -80,8 +90,16 @@ export const setBalance = (accountId, value) => updateDoc(ref('accounts', accoun
 
 export async function addToGoal(goal, amount) {
   const b = writeBatch(db)
-  b.update(ref('goals', goal.id), { saved: increment(num(amount)) })
-  if (goal.deductFromAccount) bal(b, goal.accountId, -num(amount))
+  b.update(ref('goals', goal.id), { saved: increment(Math.max(num(amount), -num(goal.saved))) }) // never below 0
+  if (goal.deductFromAccount) bal(b, goal.accountId, -Math.max(num(amount), -num(goal.saved)))
+  await b.commit()
+}
+
+// Lending money takes it out of an account; borrowing puts it in.
+export async function addDebt(x, accountId) {
+  const b = writeBatch(db)
+  b.set(ref('debts'), { ...x, amount: num(x.amount), accountId: accountId || '', createdAt: now() })
+  if (accountId) bal(b, accountId, (x.type === 'owes_me' ? -1 : 1) * num(x.amount))
   await b.commit()
 }
 
@@ -130,6 +148,10 @@ export async function snapshotNetWorth(value, history) {
   if (!s.exists()) await setDoc(ref('nwhistory', d), { date: d, value, createdAt: now() })
 }
 
+export async function addMany(c, rows) { // batched, for CSV import
+  for (let i = 0; i < rows.length; i += 450) { const b = writeBatch(db); rows.slice(i, i + 450).forEach(x => b.set(ref(c), { ...x, createdAt: now() })); await b.commit() }
+}
+
 export async function bumpTags(tags, known) {
   const b = writeBatch(db)
   for (const t of tags) { const k = known.find(x => x.name === t); k ? b.update(ref('tags', k.id), { usedCount: increment(1) }) : b.set(ref('tags'), { name: t, usedCount: 1, createdAt: now() }) }
@@ -139,10 +161,7 @@ export async function bumpTags(tags, known) {
 export const backupAll = (data) => JSON.stringify({ app: 'AK-Vault', version: 12, exportedAt: now(), data }, null, 1)
 export async function restoreAll(json) {
   const { data } = JSON.parse(json)
-  let n = 0
-  for (const c of COLLECTIONS) for (const d of data?.[c] || []) {
-    const { id, ...rest } = d
-    if (id) { await setDoc(ref(c, id), rest, { merge: true }); n++ }
-  }
-  return n
+  const docs = COLLECTIONS.flatMap(c => (data?.[c] || []).filter(d => d.id).map(({ id, ...rest }) => [ref(c, id), rest]))
+  for (let i = 0; i < docs.length; i += 450) { const b = writeBatch(db); docs.slice(i, i + 450).forEach(([r, x]) => b.set(r, x, { merge: true })); await b.commit() }
+  return docs.length
 }

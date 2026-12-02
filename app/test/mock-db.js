@@ -24,11 +24,12 @@ const S = {
 }
 const subs = new Set(), emit = () => subs.forEach(f => f())
 export const auth = {}
-export const onAuthStateChanged = (_, cb) => { cb({ email: 'ali@aknubes.com' }); return () => {} }
+export const onAuthStateChanged = (_, cb) => { cb(null); return () => {} } // like the live site today: nobody signed in
 export const signInWithEmailAndPassword = async () => {}, signOut = async () => {}, sendPasswordResetEmail = async () => {}
 export function useCollection(name) {
   const [, t] = useState(0)
   useEffect(() => { const f = () => t(x => x + 1); subs.add(f); return () => subs.delete(f) }, [])
+  if (location.hash === '#locked') return { docs: [], ready: true, error: 'permission-denied' } // simulate locked rules
   return { docs: S[name].map(x => ({ ...x })), ready: true }
 }
 let n = 0
@@ -46,6 +47,7 @@ export const setKnownAccounts = () => {}
 export async function setBalance(a, v) { S.accounts.find(x => x.id === a).balance = num(v); emit() }
 export async function adjustBalance(a, d) { bal(a, num(d)); emit() }
 export async function addToGoal(g, a) { S.goals.find(x => x.id === g.id).saved += num(a); emit() }
+export async function addDebt(x, a) { S.debts.push({ id: id(), ...x }); if (a) bal(a, (x.type === 'owes_me' ? -1 : 1) * num(x.amount)); emit() }
 export async function payDebt(d, a) { const x = S.debts.find(y => y.id === d.id); x.amount = Math.max(0, x.amount - num(a)); if (!x.amount) x.settled = true; emit() }
 export async function runRecurring(rules) { let k = 0; for (const r of rules) { const x = S.recurring.find(y => y.id === r.id); while (x.nextDate <= today()) { S.expenses.push({ id: id(), name: x.name, amount: x.amount, date: x.nextDate, accountId: x.accountId, category: x.category, isRecurring: true, tags: [] }); bal(x.accountId, -x.amount); x.nextDate = nextDate(x.nextDate, x.frequency); k++ } } emit(); return k }
 export async function snapshotNetWorth() {}
