@@ -54,7 +54,7 @@ export function TxForm({ kind: k0 = 'expenses', item, onClose }) {
     <Field label="Amount"><Input className="inp num big" style={{ fontSize: 28, fontWeight: 800 }} type="number" step="any" min="0.01" inputMode="decimal" required autoFocus value={v.amount} onChange={e => set({ amount: e.target.value })} /></Field>
     <Field label={exp ? 'Paid to / for' : 'Source'}><Input list="names" required value={exp ? v.name : v.source} onChange={e => onName(e.target.value)} placeholder={exp ? 'e.g. Imtiaz, Petrol, Netflix' : 'e.g. Salary'} /></Field>
     <datalist id="names">{names.map(n => <option key={n} value={n} />)}</datalist>
-    <Field label="Category">{exp ? <CatGrid list={CATS} value={v.category} onChange={c => { setCatTouched(true); set({ category: c }) }} /> : <CatGrid list={INCOME_CATS} value={v.incomeCategory} onChange={c => set({ incomeCategory: c })} />}</Field>
+    <Field label="Category" group>{exp ? <CatGrid list={CATS} value={v.category} onChange={c => { setCatTouched(true); set({ category: c }) }} /> : <CatGrid list={INCOME_CATS} value={v.incomeCategory} onChange={c => set({ incomeCategory: c })} />}</Field>
     {exp && v.category === 'other' && <Field label="Custom category name"><Input list="ccats" value={v.customCategoryName} onChange={e => set({ customCategoryName: e.target.value })} /></Field>}
     <datalist id="ccats">{d.customcats.map(c => <option key={c.id} value={c.name} />)}</datalist>
     <div className="grid2">
@@ -150,7 +150,7 @@ export function DebtForm({ item, onClose }) {
       { k: 'amount', label: item ? 'Remaining amount' : 'Amount', type: 'number', min: '0', required: true }, { k: 'dueDate', label: 'Due date', type: 'date' },
       ...(item ? [] : [{ k: 'accountId', label: 'Money left / came into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]), { k: 'note', label: 'Note' }]}
     onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type || item?.type || 'owes_me', note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId); toast('Saved', 'success') }}
-    onDelete={item && (() => db.deleteDebt(item, d.debtpayments))} />
+    onDelete={item && (() => db.deleteDebt(item))} />
     {paid.length > 0 && <><h3>Payments</h3>{paid.map(p => <div key={p.id} className="row between mut" style={{ padding: '4px 0' }}><span>{p.date}{String(p.note || '').startsWith('WhatsApp') ? ' 💬' : ''}</span><span className="row" style={{ gap: 8 }}><span className="num">{fmt(p.amount)}</span>
       <button type="button" className="chip" onClick={async () => { if (confirm(`Undo this ${fmt(p.amount)} payment? The debt and account go back.`)) { try { await db.deletePayment(p, item); toast('Payment undone', 'success'); onClose() } catch (x) { toast(x.message, 'error') } } }}>Undo</button></span></div>)}</>}</>
 }
@@ -204,8 +204,8 @@ export function GoalForm({ item, onClose }) {
     initial={item || { name: '', target: '', icon: '🎯', deadline: '', note: '', accountId: '', deductFromAccount: false }}
     fields={[{ k: 'icon', label: 'Icon', options: ['🎯', '🏠', '🚗', '💍', '✈️', '📱', '🎓', '💰', '🏖️', '🕋'].map(e => ({ v: e, l: e })) }, { k: 'name', label: 'Goal', required: true },
       { k: 'target', label: 'Target amount', type: 'number', min: '1', required: true }, { k: 'deadline', label: 'Deadline', type: 'date' },
-      { k: 'accountId', label: 'Savings account (optional)', options: [{ v: '', l: 'None' }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] },
-      { k: 'deductFromAccount', label: 'Deduct contributions from that account', type: 'check' }, { k: 'note', label: 'Note' }]}
+      ...(num(item?.saved) > 0 ? [] : [{ k: 'accountId', label: 'Savings account (optional)', options: [{ v: '', l: 'None' }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] },
+      { k: 'deductFromAccount', label: 'Deduct contributions from that account', type: 'check' }]), { k: 'note', label: 'Note' }]} /* locked once money is saved: changing them would refund the wrong account */
     onSubmit={async v => { if (v.deductFromAccount && !v.accountId) { throw new Error('Pick the account to deduct from') } const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
     onDelete={item && (() => db.deleteGoal(item))} />
 }
