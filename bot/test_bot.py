@@ -114,4 +114,12 @@ bot.SYNC = True; calls.clear()
 assert post({**msg, "data": {**msg["data"], "id": "S1", "text": "help"}}) == 200
 assert any("/message/vault/text" in u for m, u, b in calls)  # reply sent before the 200
 bot.SYNC = False
+# LID-only sender: allowed via its LID, reply goes to the same @lid chat
+bot.ALLOWED = {"923001234567", "89657660428457"}; calls.clear()
+post({"instance": "vault", "event": "messages.upsert", "data": {"id": "L1", "chat": "89657660428457@lid", "sender": "89657660428457@lid", "chatPhone": "", "text": "help"}}); time.sleep(0.3)
+sent = [b for m, u, b in calls if "/message/vault/text" in u]
+assert sent and sent[-1]["number"] == "89657660428457@lid", sent
+# stranger LID still ignored
+calls.clear(); post({"instance": "vault", "event": "messages.upsert", "data": {"id": "L2", "chat": "111@lid", "sender": "111@lid", "chatPhone": "", "text": "help"}}); time.sleep(0.3)
+assert not calls
 print("all checks passed")
