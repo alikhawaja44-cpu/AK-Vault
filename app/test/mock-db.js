@@ -48,6 +48,9 @@ export async function setBalance(a, v) { S.accounts.find(x => x.id === a).balanc
 export async function adjustBalance(a, d) { bal(a, num(d)); emit() }
 export async function addToGoal(g, a) { S.goals.find(x => x.id === g.id).saved += num(a); emit() }
 export async function addDebt(x, a) { S.debts.push({ id: id(), ...x }); if (a) bal(a, (x.type === 'owes_me' ? -1 : 1) * num(x.amount)); emit() }
+export async function deletePayment(p) { S.debtpayments = S.debtpayments.filter(x => x.id !== p.id); emit() }
+export async function deleteDebt(x) { if (x.accountId) bal(x.accountId, (x.type === 'owes_me' ? 1 : -1) * num(x.amount)); S.debts = S.debts.filter(y => y.id !== x.id); emit() }
+export async function deleteGoal(g) { S.goals = S.goals.filter(y => y.id !== g.id); emit() }
 export async function payDebt(d, a) { const x = S.debts.find(y => y.id === d.id); x.amount = Math.max(0, x.amount - num(a)); if (!x.amount) x.settled = true; emit() }
 export async function runRecurring(rules) { let k = 0; for (const r of rules) { const x = S.recurring.find(y => y.id === r.id); while (x.nextDate <= today()) { S.expenses.push({ id: id(), name: x.name, amount: x.amount, date: x.nextDate, accountId: x.accountId, category: x.category, isRecurring: true, tags: [] }); bal(x.accountId, -x.amount); x.nextDate = nextDate(x.nextDate, x.frequency); k++ } } emit(); return k }
 export async function snapshotNetWorth() {}
