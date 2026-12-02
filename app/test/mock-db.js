@@ -47,7 +47,7 @@ export const setKnownAccounts = () => {}
 export async function setBalance(a, v) { S.accounts.find(x => x.id === a).balance = num(v); emit() }
 export async function adjustBalance(a, d) { bal(a, num(d)); emit() }
 export async function addToGoal(g, a) { S.goals.find(x => x.id === g.id).saved += num(a); emit() }
-export async function addDebt(x, a) { S.debts.push({ id: id(), ...x }); if (a) bal(a, (x.type === 'owes_me' ? -1 : 1) * num(x.amount)); emit() }
+export async function addDebt(x, a) { S.debts.push({ id: id(), ...x, principal: num(x.amount) }); if (a) bal(a, (x.type === 'owes_me' ? -1 : 1) * num(x.amount)); emit() }
 export async function deletePayment(p) { S.debtpayments = S.debtpayments.filter(x => x.id !== p.id); emit() }
 export async function deleteDebt(x) { if (x.accountId) bal(x.accountId, (x.type === 'owes_me' ? 1 : -1) * num(x.amount)); S.debts = S.debts.filter(y => y.id !== x.id); emit() }
 export async function deleteGoal(g) { S.goals = S.goals.filter(y => y.id !== g.id); emit() }

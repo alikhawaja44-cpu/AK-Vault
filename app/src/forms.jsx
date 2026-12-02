@@ -68,7 +68,7 @@ export function TxForm({ kind: k0 = 'expenses', item, onClose }) {
     <datalist id="tags">{[...d.tags].sort((a, b) => b.usedCount - a.usedCount).map(t => <option key={t.id} value={t.name} />)}</datalist>
     <Field label="Note"><Input value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
     <div className={item ? 'grid2' : ''} style={{ marginTop: 18 }}>
-      {item && <DeleteBtn onDelete={async () => { await db.deleteTx(kind, item); toast('Deleted, balance restored', 'success'); onClose() }} />}
+      {item && <DeleteBtn onDelete={async () => { try { await db.deleteTx(kind, item); toast('Deleted, balance restored', 'success'); onClose() } catch (x) { toast(x.message, 'error') } }} />}
       <button className="btn full">{item ? 'Update' : 'Save'}</button>
     </div>
   </form>
@@ -114,7 +114,7 @@ export function TransferForm({ onClose }) {
     fields={[{ k: 'from', label: 'From', options: accOpts(d.accounts), required: true }, { k: 'to', label: 'To', options: accOpts(d.accounts), required: true },
       { k: 'amount', label: 'Amount', type: 'number', min: '0.01', required: true }, { k: 'date', label: 'Date', type: 'date' }, { k: 'note', label: 'Note' }]}
     onSubmit={async v => {
-      if (v.from === v.to) { toast('Choose two different accounts', 'error'); throw new Error('same') }
+      if (v.from === v.to) { throw new Error('Choose two different accounts') }
       await db.transfer(v.from, v.to, v.amount, v.note, v.date); toast(`${fmt(v.amount)} moved`, 'success')
     }} />
 }
@@ -127,9 +127,9 @@ export function AccountForm({ item, onClose }) {
       { k: 'type', label: 'Type', options: ACCOUNT_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'color', label: 'Colour', type: 'color' }]}
     onSubmit={async v => { item ? await db.update('accounts', item.id, { name: v.name, type: v.type, color: v.color }) : await db.add('accounts', { ...v, balance: num(v.balance) }); toast('Account saved', 'success') }}
     onDelete={item && (async () => {
-      const used = [...d.expenses, ...d.credits, ...d.recurring].filter(t => t.accountId === item.id).length
-      if (used) { toast(`${used} entries/recurring rules use ${item.name}. Move or delete them first.`, 'error'); throw new Error('in use') }
-      if (num(item.balance) !== 0) { toast(`${item.name} still holds money. Transfer it or set the balance to 0 first.`, 'error'); throw new Error('balance') }
+      const used = [...d.expenses, ...d.credits, ...d.recurring, ...d.goals, ...d.debts, ...d.debtpayments].filter(t => t.accountId === item.id).length + d.transfers.filter(t => t.from === item.id || t.to === item.id).length
+      if (used) { throw new Error(`${used} entries/recurring rules use ${item.name}. Move or delete them first.`) }
+      if (num(item.balance) !== 0) { throw new Error(`${item.name} still holds money. Transfer it or set the balance to 0 first.`) }
       await db.remove('accounts', item.id)
     })} />
 }
@@ -138,21 +138,21 @@ export function AdjustForm({ account, onClose }) {
   const { toast } = useApp()
   return <SimpleForm title={`Adjust ${account.name}`} onClose={onClose} initial={{ mode: 'in', amount: '' }}
     fields={[{ k: 'mode', label: 'Action', options: [{ v: 'in', l: 'Deposit (add money)' }, { v: 'out', l: 'Withdraw (take money out)' }, { v: 'set', l: 'Set exact balance (match your bank app)' }] }, { k: 'amount', label: 'Amount (for "set exact": the new balance)', type: 'number', required: true }]}
-    onSubmit={async v => { if (v.mode !== 'set' && !(num(v.amount) > 0)) { toast('Enter an amount above 0', 'error'); throw new Error('amount') } v.mode === 'set' ? await db.setBalance(account.id, v.amount) : await db.adjustBalance(account.id, v.mode === 'in' ? num(v.amount) : -num(v.amount)); toast('Balance updated', 'success') }} />
+    onSubmit={async v => { if (v.mode !== 'set' && !(num(v.amount) > 0)) { throw new Error('Enter an amount above 0') } v.mode === 'set' ? await db.setBalance(account.id, v.amount) : await db.adjustBalance(account.id, v.mode === 'in' ? num(v.amount) : -num(v.amount)); toast('Balance updated', 'success') }} />
 }
 
 export function DebtForm({ item, onClose }) {
   const { d, toast, fmt } = useApp()
   const paid = item ? d.debtpayments.filter(p => p.debtId === item.id).sort((a, b) => String(b.date).localeCompare(String(a.date))) : []
   return <><SimpleForm title={item ? 'Edit debt' : 'Add debt'} onClose={onClose} initial={item || { person: '', phone: '', amount: '', type: 'owes_me', note: '', dueDate: '', accountId: '' }}
-    fields={[{ k: 'type', label: 'Type', options: [{ v: 'owes_me', l: 'They owe me (I lent)' }, { v: 'i_owe', l: 'I owe them (I borrowed)' }] }, { k: 'person', label: 'Person', required: true },
+    fields={[...(item && (item.accountId || paid.length) ? [] : [{ k: 'type', label: 'Type', options: [{ v: 'owes_me', l: 'They owe me (I lent)' }, { v: 'i_owe', l: 'I owe them (I borrowed)' }] }]), /* money already moved: flipping type would corrupt refunds */ { k: 'person', label: 'Person', required: true },
       { k: 'phone', label: 'WhatsApp number (optional, for reminders)', type: 'tel', placeholder: '92300…' },
       { k: 'amount', label: item ? 'Remaining amount' : 'Amount', type: 'number', min: '0', required: true }, { k: 'dueDate', label: 'Due date', type: 'date' },
       ...(item ? [] : [{ k: 'accountId', label: 'Money left / came into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]), { k: 'note', label: 'Note' }]}
-    onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type, note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId); toast('Saved', 'success') }}
+    onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type || item?.type || 'owes_me', note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId); toast('Saved', 'success') }}
     onDelete={item && (() => db.deleteDebt(item, d.debtpayments))} />
     {paid.length > 0 && <><h3>Payments</h3>{paid.map(p => <div key={p.id} className="row between mut" style={{ padding: '4px 0' }}><span>{p.date}{String(p.note || '').startsWith('WhatsApp') ? ' 💬' : ''}</span><span className="row" style={{ gap: 8 }}><span className="num">{fmt(p.amount)}</span>
-      <button type="button" className="chip" onClick={async () => { if (confirm(`Undo this ${fmt(p.amount)} payment? The debt and account go back.`)) { await db.deletePayment(p, item); toast('Payment undone', 'success'); onClose() } }}>Undo</button></span></div>)}</>}</>
+      <button type="button" className="chip" onClick={async () => { if (confirm(`Undo this ${fmt(p.amount)} payment? The debt and account go back.`)) { try { await db.deletePayment(p, item); toast('Payment undone', 'success'); onClose() } catch (x) { toast(x.message, 'error') } } }}>Undo</button></span></div>)}</>}</>
 }
 
 export function PayDebtForm({ debt, onClose }) {
@@ -160,7 +160,7 @@ export function PayDebtForm({ debt, onClose }) {
   return <SimpleForm title={`Payment · ${debt.person}`} onClose={onClose} submit="Record payment" initial={{ amount: debt.amount, accountId: '' }}
     fields={[{ k: 'amount', label: `Amount (remaining ${fmt(debt.amount)})`, type: 'number', min: '0.01', required: true },
       { k: 'accountId', label: debt.type === 'i_owe' ? 'Paid from account (optional)' : 'Received into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]}
-    onSubmit={async v => { await db.payDebt(debt, Math.min(num(v.amount), num(debt.amount)), v.accountId); toast('Payment recorded', 'success') }} />
+    onSubmit={async v => { await db.payDebt(debt, Math.min(num(v.amount), num(debt.amount)), v.accountId); toast(num(v.amount) > num(debt.amount) ? `Recorded ${fmt(debt.amount)}: the extra wasn't owed` : 'Payment recorded', 'success') }} />
 }
 
 export function InvestmentForm({ item, onClose }) {
@@ -206,7 +206,7 @@ export function GoalForm({ item, onClose }) {
       { k: 'target', label: 'Target amount', type: 'number', min: '1', required: true }, { k: 'deadline', label: 'Deadline', type: 'date' },
       { k: 'accountId', label: 'Savings account (optional)', options: [{ v: '', l: 'None' }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] },
       { k: 'deductFromAccount', label: 'Deduct contributions from that account', type: 'check' }, { k: 'note', label: 'Note' }]}
-    onSubmit={async v => { if (v.deductFromAccount && !v.accountId) { toast('Pick the account to deduct from', 'error'); throw new Error('account') } const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
+    onSubmit={async v => { if (v.deductFromAccount && !v.accountId) { throw new Error('Pick the account to deduct from') } const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
     onDelete={item && (() => db.deleteGoal(item))} />
 }
 

@@ -38,7 +38,12 @@ Test locally: `python3 test_bot.py`.
 
 ## Nightly report
 Every night at 9 pm (PKT) Vercel Cron calls `/cron` and the bot WhatsApps you today's spending, the month total and anything due tomorrow.
-Optional env: `REPORT_TO` (number to send it to; default = your first number in `ALLOWED_NUMBERS`), `CRON_SECRET`.
+Optional env: `REPORT_TO` (number to send it to; default = your first 92… number in `ALLOWED_NUMBERS`; set it if yours is a LID), `CRON_SECRET`.
+
+## Housekeeping
+- Each message leaves a small claim doc in `ak_vault_botstate` with `expireAt` (7 days). To auto-delete them: Firebase console → Firestore → TTL → add policy, collection `ak_vault_botstate`, field `expireAt`.
+- Using AK WA's **Bot Hub** webhook bot instead of the instance webhook? Its secret must equal `WEBHOOK_SECRET`.
+- Overdrawn account: `jin set HBL -5000`.
 
 ## Budget warnings
 After a WhatsApp expense, the reply warns when that category passes 80% of its monthly budget.

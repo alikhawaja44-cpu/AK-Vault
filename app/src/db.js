@@ -103,7 +103,7 @@ export async function addToGoal(goal, amount) {
 // Lending money takes it out of an account; borrowing puts it in.
 export async function addDebt(x, accountId) {
   const b = writeBatch(db)
-  b.set(ref('debts'), { ...x, amount: num(x.amount), accountId: accountId || '', createdAt: now() })
+  b.set(ref('debts'), { ...x, amount: num(x.amount), principal: num(x.amount), accountId: accountId || '', createdAt: now() })
   if (accountId) bal(b, accountId, (x.type === 'owes_me' ? -1 : 1) * num(x.amount))
   await b.commit()
 }
@@ -113,6 +113,8 @@ export async function payDebt(debt, amount, accountId) {
   await runTransaction(db, async tx => {
     const cur = (await tx.get(ref('debts', debt.id))).data()
     if (!cur) throw new Error('This debt was deleted')
+    if (cur.settled || !(num(cur.amount) > 0)) throw new Error('This debt is already settled')
+    if (!(num(amount) > 0)) throw new Error('Enter an amount above 0')
     const pay = Math.min(num(amount), num(cur.amount)), left = num(cur.amount) - pay
     const delta = accountId ? (cur.type === 'i_owe' ? -1 : 1) * pay : 0 // paying back = money out, being paid = money in
     tx.set(ref('debtpayments'), { debtId: debt.id, person: cur.person, amount: pay, date: today(), accountId: accountId || '', accountDelta: delta, createdAt: now() })
@@ -123,19 +125,21 @@ export async function payDebt(debt, amount, accountId) {
 
 // Undo one payment: amount back on the debt, debt reopened, account reversed.
 export async function deletePayment(p, debt) {
-  const b = writeBatch(db)
-  const delta = p.accountDelta ?? (p.accountId ? (debt?.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0)
-  bal(b, p.accountId, -num(delta))
-  if (debt) b.update(ref('debts', debt.id), { amount: increment(num(p.amount)), settled: false })
-  b.delete(ref('debtpayments', p.id))
-  await b.commit()
+  await runTransaction(db, async tx => {
+    if (!(await tx.get(ref('debtpayments', p.id))).exists()) throw new Error('Already undone')
+    const live = await tx.get(ref('debts', p.debtId || debt?.id || '-'))
+    const delta = p.accountDelta ?? (p.accountId ? (debt?.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0)
+    bal(tx, p.accountId, -num(delta))
+    if (live.exists()) tx.update(live.ref, { amount: increment(num(p.amount)), settled: false, settledAt: '' }) // debt may be gone: still reverse the money
+    tx.delete(ref('debtpayments', p.id))
+  })
 }
 
 // Deleting a debt that moved money (lent from / borrowed into an account) puts that money back.
 export async function deleteDebt(debt, payments = []) {
   const mine = payments.filter(p => p.debtId === debt.id), b = writeBatch(db)
-  const orig = num(debt.amount) + mine.reduce((s, p) => s + num(p.amount), 0)
-  if (debt.accountId) bal(b, debt.accountId, (debt.type === 'owes_me' ? 1 : -1) * orig)
+  const orig = debt.principal ?? num(debt.amount) + mine.reduce((s, p) => s + num(p.amount), 0) // principal: edits to "remaining" don't change money moved
+  if (debt.accountId) bal(b, debt.accountId, (debt.type === 'owes_me' ? 1 : -1) * num(orig))
   for (const p of mine) { bal(b, p.accountId, -num(p.accountDelta ?? (p.accountId ? (debt.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0))); b.delete(ref('debtpayments', p.id)) }
   b.delete(ref('debts', debt.id))
   await b.commit()
@@ -198,7 +202,8 @@ export async function bumpTags(tags, known) {
 
 export const backupAll = (data) => JSON.stringify({ app: 'AK-Vault', version: 12, exportedAt: now(), data }, null, 1)
 export async function restoreAll(json) {
-  const { data } = JSON.parse(json)
+  const { app, data } = JSON.parse(json)
+  if (app !== 'AK-Vault' || !data) throw new Error('Not an AK Vault backup')
   const docs = COLLECTIONS.flatMap(c => (data?.[c] || []).filter(d => d.id).map(({ id, ...rest }) => [ref(c, id), rest]))
   for (let i = 0; i < docs.length; i += 450) { const b = writeBatch(db); docs.slice(i, i + 450).forEach(([r, x]) => b.set(r, x, { merge: true })); await b.commit() }
   return docs.length

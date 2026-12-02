@@ -123,7 +123,7 @@ export function History({ initialTab = 'all' }) {
       <span className="chip">All-time “{t.name || t.source}”: {fmt(sum(same))} ({same.length}×)</span>
       {t._k === 'expenses' && <span className="chip">{cat(t.category).name}: {fmt(sum(sameCat))}</span>}
       {t._k !== 'transfers' ? <span role="button" tabIndex={0} className="chip on" onClick={e => { e.stopPropagation(); open(<TxForm kind={t._k} item={t} onClose={() => open(null)} />) }}><Pencil size={11} /> Edit</span>
-        : <span role="button" tabIndex={0} className="chip on" onClick={async e => { e.stopPropagation(); if (confirm(`Undo this transfer of ${fmt(t.amount)}? Both balances go back.`)) { await db.deleteTransfer(t); toast('Transfer undone', 'success') } }}>Undo transfer</span>}
+        : <span role="button" tabIndex={0} className="chip on" onClick={async e => { e.stopPropagation(); if (confirm(`Undo this transfer of ${fmt(t.amount)}? Both balances go back.`)) { try { await db.deleteTransfer(t); toast('Transfer undone', 'success') } catch (x) { toast(x.message, 'error') } } }}>Undo transfer</span>}
     </div>
   }
 
@@ -276,9 +276,9 @@ export function Wealth({ initial = 'debts' }) {
         <div className="ico">{x.type === 'owes_me' ? '📥' : '📤'}</div>
         <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<DebtForm item={x} onClose={() => open(null)} />)}><div className="t">{x.person}</div>{!x.settled && <div className={`num ${x.type === 'owes_me' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(x.amount)}</div>}
           <div className={`mut ${overdue ? 'out' : ''}`}>{x.settled ? 'Settled ✓' : `${x.type === 'owes_me' ? 'Owes you' : 'You owe'}${x.dueDate ? ` · due ${dayLabel(x.dueDate)}` : ''}${overdue ? ' · OVERDUE' : ''}`}</div></button>
-        {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${String(x.phone || '').replace(/^0/, '92')}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the Rs ${num(x.amount).toLocaleString('en-IN')} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
+        {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${String(x.phone || '').replace(/\D/g, '').replace(/^00/, '').replace(/^0/, '92')}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the Rs ${num(x.amount).toLocaleString('en-IN')} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
         {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>{x.type === 'owes_me' ? 'Received' : 'Pay'}</button>}
-        {!x.settled && <button className="iconbtn" aria-label={`Mark ${x.person} settled`} title="Mark settled (no money moved)" onClick={async () => { if (confirm(`Mark ${fmt(x.amount)} with ${x.person} as settled? No account balance changes.`)) { await db.update('debts', x.id, { settled: true, settledAt: new Date().toISOString() }); toast(`✅ Settled with ${x.person}`, 'success') } }}>✓</button>}</div> })}</div>
+        {!x.settled && <button className="iconbtn" aria-label={`Mark ${x.person} settled`} title="Mark settled (no money moved)" onClick={async () => { if (confirm(`Mark ${fmt(x.amount)} with ${x.person} as settled? No account balance changes.`)) { try { await db.update('debts', x.id, { settled: true, settledAt: new Date().toISOString() }); toast(`✅ Settled with ${x.person}`, 'success') } catch (e) { toast(e.message, 'error') } } }}>✓</button>}</div> })}</div>
         : <Empty icon="🤝" text="Track money lent and borrowed, with instalments." />}
     </>}
     {tab === 'investments' && <>

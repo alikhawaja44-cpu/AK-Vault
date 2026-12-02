@@ -49,7 +49,15 @@ export function DeleteBtn({ onDelete, label = 'Delete' }) {
 export function SimpleForm({ title, fields, initial, submit = 'Save', onSubmit, onClose, onDelete }) {
   const [v, setV] = useState(initial)
   const [busy, setBusy] = useState(false)
-  return <form onSubmit={async e => { e.preventDefault(); setBusy(true); try { await onSubmit(v); onClose() } catch (x) { console.warn(x.message) /* handler already showed a toast */ } finally { setBusy(false) } }}>
+  const { toast } = useApp()
+  // Offline, Firestore only resolves once the server acks: after 4s close anyway; it syncs later.
+  const run = async (fn, done) => {
+    setBusy(true)
+    const p = Promise.resolve().then(fn)
+    p.catch(x => toast(x.message || 'Something went wrong', 'error'))
+    try { if (await Promise.race([p.then(() => 1), new Promise(r => setTimeout(r, 4000))]) !== 1) toast('Saved offline · will sync', 'info'); done() } catch { } finally { setBusy(false) }
+  }
+  return <form onSubmit={e => { e.preventDefault(); if (!busy) run(() => onSubmit(v), onClose) }}>
     <Head title={title} onClose={onClose} />
     {fields.map(f => <Field key={f.k} label={f.label}>
       {f.options ? <Select value={v[f.k] ?? ''} options={f.options} required={f.required} onChange={e => setV({ ...v, [f.k]: e.target.value })} />
@@ -57,7 +65,7 @@ export function SimpleForm({ title, fields, initial, submit = 'Save', onSubmit, 
           : <Input type={f.type || 'text'} inputMode={f.type === 'number' ? 'decimal' : undefined} step={f.type === 'number' ? 'any' : undefined} min={f.min} required={f.required} placeholder={f.placeholder} value={v[f.k] ?? ''} onChange={e => setV({ ...v, [f.k]: e.target.value })} />}
     </Field>)}
     <div className={onDelete ? 'grid2' : ''} style={{ marginTop: 18 }}>
-      {onDelete && <DeleteBtn onDelete={async () => { try { await onDelete(); onClose() } catch (x) { console.warn(x.message) } }} />}
+      {onDelete && <DeleteBtn onDelete={() => run(onDelete, onClose)} />}
       <button className="btn full" disabled={busy}>{busy ? 'Saving…' : submit}</button>
     </div>
   </form>

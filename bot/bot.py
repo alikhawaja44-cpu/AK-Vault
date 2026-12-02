@@ -25,7 +25,8 @@ CURRENCY = E("CURRENCY", "Rs")
 SYNC = bool(E("VERCEL"))
 TRIGGER = E("TRIGGER", "jin").strip()  # only messages containing this word are handled ("" = all)
 TRIGGER_RE = re.compile(rf"\b{re.escape(TRIGGER)}\b", re.I) if TRIGGER else None  # Vercel sets VERCEL=1
-TZ = ZoneInfo(E("BOT_TZ", "Asia/Karachi"))  # not "TZ": Vercel/AWS set TZ=":UTC", which ZoneInfo rejects
+try: TZ = ZoneInfo(E("BOT_TZ", "Asia/Karachi"))  # not "TZ": Vercel/AWS set TZ=":UTC", which ZoneInfo rejects
+except Exception: print("bad BOT_TZ, using Asia/Karachi", flush=True); TZ = ZoneInfo("Asia/Karachi")
 
 DOCS = f"projects/{PROJECT}/databases/(default)/documents"
 FS = f"https://firestore.googleapis.com/v1/{DOCS}"
@@ -93,12 +94,14 @@ def fs_list(col):
 
 
 def fs_since(col, date):
-    """Docs with date >= 'YYYY-MM-DD' (single-field range: no composite index needed)."""
+    """Docs dated from 'YYYY-MM-01' to today, same month (single-field range: no composite index needed; future-dated rows skipped)."""
     q = {"structuredQuery": {"from": [{"collectionId": f"ak_vault_{col}"}],
                              "where": {"fieldFilter": {"field": {"fieldPath": "date"}, "op": "GREATER_THAN_OR_EQUAL", "value": {"stringValue": date}}}}}
     rows = http("POST", f"https://firestore.googleapis.com/v1/{DOCS}:runQuery?key={FB_KEY}", q, auth())
-    return [{"id": x["document"]["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in x["document"].get("fields", {}).items()}}
+    today = str(dt.datetime.now(TZ).date())
+    docs = [{"id": x["document"]["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in x["document"].get("fields", {}).items()}}
             for x in (rows if isinstance(rows, list) else []) if "document" in x]
+    return [x for x in docs if str(x.get("date", ""))[:7] == date[:7] and str(x.get("date", "")) <= today]
 
 
 def budget_note(cat):
@@ -150,10 +153,11 @@ def ai_extract(text, media, mime, accounts, people=()):
                                     cats=CATS, icats=INCOME_CATS, text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     body = {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
-    err = None
-    for m in MODELS:  # fall back to the next model on quota/overload errors
+    err, t0 = None, time.monotonic()
+    for m in MODELS:
+        if err and time.monotonic() - t0 > 20: break  # Vercel stops us at 60s: no time for another model  # fall back to the next model on quota/overload errors
         try:
-            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=20)
+            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=15)
             return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
         except Exception as e:
             err = e
@@ -161,16 +165,17 @@ def ai_extract(text, media, mime, accounts, people=()):
 
 
 def to_amount(v):
-    """1500 | '1,500' | 'Rs. 1,500' | '1.5k' | '2 lakh' -> float (0 if none)."""
+    """1500 | '1,500' | 'Rs. 1,500' | '1.5k' | '2 lakh' | '-500' -> float (0 if none)."""
     if isinstance(v, (int, float)): return float(v)
-    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", str(v or ""), re.I)
+    m = re.search(r"(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", str(v or ""), re.I)  # keeps "-": balances can be overdrawn
     return float(m[1].replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5}.get((m[2] or "").lower(), 1) if m else 0.0
 
 
 def quick_parse(text):
     """No-AI fallback for plain texts like '1500 petrol' or '+50000 salary'."""
-    m = re.search(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?\s*(?:k|lac|lakh)?\b)", text or "", re.I)
-    if not m: return None
+    ms = list(re.finditer(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?\s*(?:k|lac|lakh)?\b)", text or "", re.I))
+    if not ms: return None
+    m = max(ms, key=lambda x: to_amount(x.group(2)))  # "2 coffees 500" -> 500
     words = re.sub(re.escape(m.group(0)), " ", text).strip(" -:") or "Expense"
     low = words.lower()
     income = bool(m.group(1)) or any(w in low for w in ("salary", "received", "income", "got paid"))
@@ -205,7 +210,7 @@ def match_debt(debts, person, dtype):
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
-    amt = to_amount(tx.get("amount"))
+    amt = abs(to_amount(tx.get("amount")))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
     if tx.get("kind") not in ("expense", "income", "lend", "borrow") or not amt > 0:
@@ -256,7 +261,7 @@ def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
     if kind in ("lend", "borrow"):
         if not person: return "🤝 Who was it? e.g. *lent 5000 to Bilal*."
         dtype, delta = ("owes_me", -amt) if kind == "lend" else ("i_owe", amt)  # lending: money leaves your account
-        fields = {"person": person, "amount": amt, "type": dtype, "note": note, "dueDate": "", "accountId": acc["id"], "createdAt": now}
+        fields = {"person": person, "amount": amt, "principal": amt, "type": dtype, "note": note, "dueDate": "", "accountId": acc["id"], "createdAt": now}
         create = {"update": {"name": f"{DOCS}/ak_vault_debts/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}}, "currentDocument": {"exists": False}}
         if not commit_once([create, balance_write(acc["id"], delta)]): return None
         remember(sender, "debts", doc_id)
@@ -312,7 +317,7 @@ def parse_balances(text, accounts):
     """'set HBL 150000, Meezan: 40,000 JazzCash 3k' -> [(account, 150000.0), ...] for known account names."""
     out, rest = [], SET_RE.sub("", text)
     for a in sorted(accounts, key=lambda a: -len(str(a.get("name", "")))):  # longest names first ("HBL Savings" before "HBL")
-        m = re.search(rf"{re.escape(str(a.get('name', '')))}\s*[:=\-]?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", rest, re.I)
+        m = re.search(rf"(?<!\w){re.escape(str(a.get('name', '')))}\s*(?:[:=]|-(?=\s))?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", rest, re.I)
         if a.get("name") and m:
             n = to_amount(m.group(0)[m.start(1) - m.start():])
             out.append((a, n)); rest = rest[:m.start()] + " " + rest[m.end():]
@@ -388,6 +393,12 @@ def reply(number, text):
     http("POST", f"{AKWA_URL}/api/v1/message/{AKWA_INSTANCE}/text", {"number": number, "text": text}, {"apikey": AKWA_KEY})
 
 
+def say(to, text):
+    """Reply after the entry is saved: a failed reply must not claim the save failed."""
+    try: reply(to, text)
+    except Exception as e: print("reply failed:", repr(e), flush=True)
+
+
 def handle(ev):
     d = ev.get("data") or {}
     if ev.get("event") != "messages.upsert" or d.get("fromMe") or d.get("isGroup"):
@@ -413,10 +424,10 @@ def handle(ev):
         text = TRIGGER_RE.sub("", text, count=1).strip(" :,.-")
     # Claim the message once in Firestore: serverless retries land on fresh instances with no memory.
     if d.get("id") and not commit_once([{"update": {"name": f"{DOCS}/ak_vault_botstate/m_{hashlib.sha1(d['id'].encode()).hexdigest()[:20]}",
-                                                    "fields": {"at": enc(time.time())}}, "currentDocument": {"exists": False}}]):
+                                                    "fields": {"at": enc(time.time()), "expireAt": {"timestampValue": dt.datetime.fromtimestamp(time.time() + 86400 * 7, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}}, "currentDocument": {"exists": False}}]):
         return
     try:
-        out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None
+        out = command(sender, text.lower().strip(" ?!.")) if text and not d.get("mediaUrl") else None
         if out is None and SET_RE.match(text) and not d.get("mediaUrl"):
             accs = fs_list("accounts")
             out = apply_balances(sender, parse_balances(text, accs)) or \
@@ -425,15 +436,15 @@ def handle(ev):
             media, mime = None, d.get("mimetype") or ""
             if d.get("mediaUrl"):
                 if mime.split(";")[0] not in MEDIA_OK:
-                    return reply(to, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
+                    return say(to, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
                 u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
                 req = urllib.request.Request(u, headers={"User-Agent": "AK-Vault-Bot/1.0", **({"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})})  # never leak the key to S3 URLs
                 with urllib.request.urlopen(req, timeout=15) as r:
                     media = r.read(MAX_MEDIA + 1)
                 if len(media) > MAX_MEDIA:
-                    return reply(to, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
+                    return say(to, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
             if not media and not text:
-                return reply(to, command(sender, "help"))  # bare "jin"
+                return say(to, command(sender, "help"))  # bare "jin"
             accounts = fs_list("accounts")
             debts = [x for x in fs_list("debts") if not x.get("settled")]
             tx = None
@@ -446,7 +457,7 @@ def handle(ev):
             items = [x for x in items if isinstance(x, dict)]
             if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
                 if not media and len(parse_balances(text, accounts)) >= 2:
-                    return reply(to, apply_balances(sender, parse_balances(text, accounts)))
+                    return say(to, apply_balances(sender, parse_balances(text, accounts)))
                 items = [quick_parse(text) or {}]
             sb = [x for x in items if x.get("kind") == "set_balances"] if not media else []  # a forwarded document can't rewrite balances
             items = [x for x in items if x.get("kind") != "set_balances"]
@@ -455,11 +466,11 @@ def handle(ev):
                 pairs = [(by[str(b.get("account", "")).lower()], to_amount(b.get("balance"))) for x in sb for b in x.get("balances") or []
                          if str(b.get("account", "")).lower() in by and b.get("balance") not in (None, "")]
                 out = apply_balances(sender, pairs) or "🏦 I couldn't match those accounts. Yours are: " + ", ".join(by)
-                if out: reply(to, out)
+                if out: say(to, out)
                 return
             base = d.get("id") or str(time.time())
             out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts) for i, x in enumerate(items[:10]))))
-        if out: reply(to, out)
+        if out: say(to, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
         try: reply(to, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
@@ -478,7 +489,7 @@ def nightly_report():
 
 class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
-        if "cron" in self.path or self.headers.get("User-Agent", "").startswith("vercel-cron"):  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
+        if urllib.parse.urlsplit(self.path).path.rstrip("/") in ("/cron", "/api/cron"):  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
             sec = E("CRON_SECRET", "")  # optional: without it, only Vercel's cron agent is accepted (worst case: you get your own report)
             ok = hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + sec) if sec else self.headers.get("User-Agent", "").startswith("vercel-cron")
             if not ok:
@@ -486,6 +497,7 @@ class Hook(BaseHTTPRequestHandler):
             to = E("REPORT_TO") or next((n for n in sorted(ALLOWED) if n.startswith("92") and len(n) == 12), "")
             try:
                 if to: reply(to, nightly_report())
+                else: print("nightly report: no recipient, set REPORT_TO", flush=True)
             except Exception as e:
                 print("report failed:", repr(e), flush=True)
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
