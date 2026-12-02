@@ -22,6 +22,7 @@ MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flas
 BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
+SYNC = bool(E("VERCEL"))  # Vercel sets VERCEL=1
 TZ = ZoneInfo(E("TZ", "Asia/Karachi"))
 
 DOCS = f"projects/{PROJECT}/databases/(default)/documents"
@@ -32,7 +33,6 @@ MAX_AMOUNT = float(E("MAX_AMOUNT", "5000000"))  # sanity cap per entry
 MEDIA_OK = ("image/jpeg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav")
 MAX_MEDIA = 15_000_000  # Gemini inline limit is ~20 MB
 _seen, _seen_lock = {}, threading.Lock()  # message ids already handled (cold-start duplicates)
-last = {}  # sender -> (collection, doc id, account id, signed amount)  ponytail: in-memory, undo lost on restart
 
 
 def http(method, url, body=None, headers=None, raw=False, timeout=60):
@@ -197,7 +197,7 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     if not commit_once([{"update": {"name": f"{DOCS}/ak_vault_{col}/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}},
                          "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)]):
         return None  # duplicate delivery, already answered
-    last[sender] = (col, doc_id, acc["id"], sign * amt)
+    remember(sender, col, doc_id)
     new_bal = float(acc.get("balance") or 0) + sign * amt
     icon = "🔴" if sign < 0 else "🟢"
     warn = "\n⚠️ Balance is now negative." if new_bal < 0 else ""
@@ -212,7 +212,7 @@ def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
         fields = {"person": person, "amount": amt, "type": dtype, "note": note, "dueDate": "", "accountId": acc["id"], "createdAt": now}
         create = {"update": {"name": f"{DOCS}/ak_vault_debts/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}}, "currentDocument": {"exists": False}}
         if not commit_once([create, balance_write(acc["id"], delta)]): return None
-        last[sender] = ("debts", doc_id)
+        remember(sender, "debts", doc_id)
         return (f"🤝 *{'Lent to' if kind == 'lend' else 'Borrowed from'} {person}* · {CURRENCY} {amt:,.0f}\n🏦 {acc.get('name')} {'−' if delta < 0 else '+'}{CURRENCY} {amt:,.0f}\n"
                 f"_Shows under Debts. Reply *undo* to remove._")
     pay = min(amt, float(debt.get("amount") or 0))
@@ -226,10 +226,27 @@ def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
                **({"currentDocument": {"updateTime": debt["_ut"]}} if debt.get("_ut") else {})},  # fails if the debt changed meanwhile
               balance_write(acc["id"], delta)]
     if not commit_once(writes): return None
-    last[sender] = ("debtpayments", doc_id)
+    remember(sender, "debtpayments", doc_id)
     extra = f"\n➕ {CURRENCY} {amt - pay:,.0f} was more than the debt and was not recorded." if amt > pay else ""
     return (f"🤝 *{'Paid' if debt['type'] == 'i_owe' else 'Received from'} {debt.get('person')}* · {CURRENCY} {pay:,.0f}\n"
             f"{'✅ Fully settled!' if left <= 0 else f'Still {CURRENCY} {left:,.0f} left'} · 🏦 {acc.get('name')}{extra}\n_Reply *undo* to remove._")
+
+
+def remember(sender, col, doc_id):
+    """Last entry per sender, kept in Firestore so undo survives restarts/serverless."""
+    try:
+        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/{sender}", "fields": {"col": enc(col), "id": enc(doc_id)}}}])
+    except Exception as e:
+        print("remember failed:", repr(e), flush=True)
+
+
+def recall(sender):
+    try:
+        f = http("GET", f"{FS}/ak_vault_botstate/{sender}?key={FB_KEY}", headers=auth()).get("fields", {})
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return None
+        raise
+    return (dec(f["col"]), dec(f["id"])) if "col" in f and "id" in f else None
 
 
 def commit_once(writes):
@@ -269,15 +286,17 @@ def command(sender, cmd):
         if not rows: return "✅ Nothing due in the next 7 days."
         return "📅 *Next 7 days*\n" + "\n".join(f"• {d}{' ⚠️' if d < str(now) else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a, _ in sorted(rows))
     if cmd == "undo":
-        if sender not in last: return "Nothing to undo."
-        col, doc_id = last.pop(sender)[:2]
+        st = recall(sender)
+        if not st: return "Nothing to undo."
+        col, doc_id = st
+        forget = {"delete": f"{DOCS}/ak_vault_botstate/{sender}"}
         try:  # reverse what the doc says NOW (it may have been edited or deleted in the app)
             cur = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
         except urllib.error.HTTPError as e:
-            if e.code == 404: return "Already removed in the app."
+            if e.code == 404: fs_commit([forget]); return "Already removed in the app."
             raise
         f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
-        writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}]
+        writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}, forget]
         a = float(f.get("amount") or 0)
         back = {"expenses": a, "credits": -a, "debts": a if f.get("type") == "owes_me" else -a, "debtpayments": -float(f.get("accountDelta") or 0)}[col]
         if col == "debtpayments" and f.get("debtId"):  # put the amount back on the debt and reopen it
@@ -356,6 +375,8 @@ class Hook(BaseHTTPRequestHandler):
         want = "sha256=" + hmac.new(SECRET.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
         if not SECRET or not hmac.compare_digest(want, self.headers.get("X-AKWA-Signature", "")) or not ts.isdigit() or abs(time.time() - int(ts)) > 600:
             self.send_response(401); self.end_headers(); return
+        if SYNC:  # serverless (Vercel): work must finish before the response; retries can't double-book
+            handle(json.loads(body)); self.send_response(200); self.end_headers(); return
         self.send_response(200); self.end_headers()  # ack fast; AK WA retries otherwise
         threading.Thread(target=handle, args=(json.loads(body),), daemon=True).start()
 
