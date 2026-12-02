@@ -92,6 +92,36 @@ def fs_list(col):
         if not tok: return docs
 
 
+def fs_since(col, date):
+    """Docs with date >= 'YYYY-MM-DD' (single-field range: no composite index needed)."""
+    q = {"structuredQuery": {"from": [{"collectionId": f"ak_vault_{col}"}],
+                             "where": {"fieldFilter": {"field": {"fieldPath": "date"}, "op": "GREATER_THAN_OR_EQUAL", "value": {"stringValue": date}}}}}
+    rows = http("POST", f"https://firestore.googleapis.com/v1/{DOCS}:runQuery?key={FB_KEY}", q, auth())
+    return [{"id": x["document"]["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in x["document"].get("fields", {}).items()}}
+            for x in (rows if isinstance(rows, list) else []) if "document" in x]
+
+
+def budget_note(cat):
+    """'⚠️ Food: 85% of budget' once a category passes 80% this month; '' otherwise."""
+    b = next((b for b in fs_list("budgets") if b.get("category") == cat and float(b.get("limit") or 0) > 0), None)
+    if not b: return ""
+    spent = sum(float(e.get("amount") or 0) for e in fs_since("expenses", dt.datetime.now(TZ).strftime("%Y-%m-01")) if e.get("category") == cat)
+    pct, lim = spent / float(b["limit"]) * 100, float(b["limit"])
+    if pct < 80: return ""
+    return (f"\n🚨 *{cat} budget exceeded*: {CURRENCY} {spent:,.0f} of {CURRENCY} {lim:,.0f}" if pct > 100
+            else f"\n⚠️ {cat}: {pct:.0f}% of this month's budget used ({CURRENCY} {lim - spent:,.0f} left)")
+
+
+def due_rows(days):
+    now = dt.datetime.now(TZ).date()
+    soon = str(now + dt.timedelta(days=days))
+    rows = [(r.get("nextDate", ""), r.get("name") or "Recurring", float(r.get("amount") or 0)) for r in fs_list("recurring")
+            if not r.get("paused") and r.get("nextDate") and r["nextDate"] <= soon]
+    rows += [(d.get("dueDate"), f"{'Pay' if d.get('type') == 'i_owe' else 'Collect from'} {d.get('person')}", float(d.get("amount") or 0))
+             for d in fs_list("debts") if not d.get("settled") and d.get("dueDate") and d["dueDate"] <= soon]
+    return sorted(rows), str(now)
+
+
 def fs_commit(writes):
     return http("POST", f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents:commit?key={FB_KEY}", {"writes": writes}, auth())
 
@@ -112,7 +142,7 @@ Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ignore","name":sh
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
-kind "ignore" if it is not a transaction; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
+kind "ignore" if it is not a transaction; for a voice note, kind "ignore" unless the speaker says the word "jin"; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
 
 
 def ai_extract(text, media, mime, accounts, people=()):
@@ -123,16 +153,23 @@ def ai_extract(text, media, mime, accounts, people=()):
     err = None
     for m in MODELS:  # fall back to the next model on quota/overload errors
         try:
-            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={GEMINI_KEY}", body, timeout=90)
+            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=20)
             return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
         except Exception as e:
             err = e
     raise err
 
 
+def to_amount(v):
+    """1500 | '1,500' | 'Rs. 1,500' | '1.5k' | '2 lakh' -> float (0 if none)."""
+    if isinstance(v, (int, float)): return float(v)
+    m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", str(v or ""), re.I)
+    return float(m[1].replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5}.get((m[2] or "").lower(), 1) if m else 0.0
+
+
 def quick_parse(text):
     """No-AI fallback for plain texts like '1500 petrol' or '+50000 salary'."""
-    m = re.search(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?)", text or "")
+    m = re.search(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?\s*(?:k|lac|lakh)?\b)", text or "", re.I)
     if not m: return None
     words = re.sub(re.escape(m.group(0)), " ", text).strip(" -:") or "Expense"
     low = words.lower()
@@ -142,14 +179,14 @@ def quick_parse(text):
             "bills": ("bill", "electric", "gas", "internet", "mobile", "load", "wapda"), "health": ("doctor", "medicine", "pharmacy"),
             "shopping": ("shopping", "daraz", "clothes", "shoes"), "travel": ("flight", "hotel", "ticket"), "education": ("fee", "course", "book")}
     cat = next((c for c, ks in keys.items() if any(k in low for k in ks)), "other")
-    return {"kind": "income" if income else "expense", "name": words[:60], "amount": float(m.group(2).replace(",", "")),
+    return {"kind": "income" if income else "expense", "name": words[:60], "amount": to_amount(m.group(2)),
             "date": str(dt.datetime.now(TZ).date()), "category": "salary" if income and "salary" in low else ("other" if income else cat),
             "account": "", "note": ""}
 
 
 # ---------- recording ----------
 def pick_account(accounts, name, text=""):
-    named = next((a for a in accounts if a.get("name") and a["name"].lower() in text.lower()), None)
+    named = next((a for a in sorted(accounts, key=lambda a: -len(str(a.get("name", "")))) if a.get("name") and re.search(rf"\b{re.escape(str(a['name']).lower())}\b", text.lower())), None)
     if named and not name: return named
     for want in (name, DEFAULT_ACCOUNT):
         if want:
@@ -163,15 +200,12 @@ def match_debt(debts, person, dtype):
     p = str(person or "").strip().lower()
     if len(p) < 2: return None
     hits = [d for d in debts if d.get("type") == dtype and not d.get("settled") and float(d.get("amount") or 0) > 0
-            and (p in str(d.get("person", "")).lower() or str(d.get("person", "")).lower() in p)]
+            and set(p.split()) & set(str(d.get("person", "")).lower().split())]  # whole words: "Alishba" != "Ali"
     return sorted(hits, key=lambda d: str(d.get("dueDate") or "9999"))[0] if hits else None
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
-    try:
-        amt = float(re.sub(r"[^\d.]", "", str(tx.get("amount") or 0)) or 0)
-    except ValueError:
-        amt = 0
+    amt = to_amount(tx.get("amount"))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
     if tx.get("kind") not in ("expense", "income", "lend", "borrow") or not amt > 0:
@@ -211,6 +245,9 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     new_bal = float(acc.get("balance") or 0) + sign * amt
     icon = "🔴" if sign < 0 else "🟢"
     warn = "\n⚠️ Balance is now negative." if new_bal < 0 else ""
+    if sign < 0:
+        try: warn += budget_note(cat)
+        except Exception as e: print("budget check failed:", repr(e), flush=True)
     return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {CURRENCY} {amt:,.0f}\n"
             f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {CURRENCY} {new_bal:,.0f}{warn}\n_Reply *undo* to remove._")
 
@@ -277,7 +314,7 @@ def parse_balances(text, accounts):
     for a in sorted(accounts, key=lambda a: -len(str(a.get("name", "")))):  # longest names first ("HBL Savings" before "HBL")
         m = re.search(rf"{re.escape(str(a.get('name', '')))}\s*[:=\-]?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", rest, re.I)
         if a.get("name") and m:
-            n = float(m.group(1).replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5}.get((m.group(2) or "").lower(), 1)
+            n = to_amount(m.group(0)[m.start(1) - m.start():])
             out.append((a, n)); rest = rest[:m.start()] + " " + rest[m.end():]
     return out
 
@@ -286,7 +323,7 @@ def apply_balances(sender, pairs):
     if not pairs: return None
     writes = [{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"balance": enc(n)}}, "updateMask": {"fieldPaths": ["balance"]}} for a, n in pairs]
     fs_commit(writes)
-    remember(sender, "balances", json.dumps({a["id"]: float(a.get("balance") or 0) for a, _ in pairs}))
+    remember(sender, "balances", json.dumps({a["id"]: float(a.get("balance") or 0) - n for a, n in pairs}))  # undo = add these back
     lines = "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f} → *{CURRENCY} {n:,.0f}*" for a, n in pairs)
     return f"🏦 *Balances updated*\n{lines}\n_Reply *jin undo* to put them back._"
 
@@ -296,37 +333,37 @@ def command(sender, cmd):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
-                "Commands: *jin balance* · *jin month* · *jin bills* · *jin undo*")
+                "Commands: *jin balance* · *jin today* · *jin month* · *jin bills* · *jin undo*")
     if cmd == "balance":
         accs = fs_list("accounts")
         return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
                f"\n*Total: {CURRENCY} {sum(float(a.get('balance') or 0) for a in accs):,.0f}*"
     if cmd == "month":
         m = dt.datetime.now(TZ).strftime("%Y-%m")
-        ex = [e for e in fs_list("expenses") if str(e.get("date", "")).startswith(m)]  # ponytail: full scan, use a Firestore query past ~5k entries
-        inc = sum(float(c.get("amount") or 0) for c in fs_list("credits") if str(c.get("date", "")).startswith(m))
+        ex = fs_since("expenses", m + "-01")
+        inc = sum(float(c.get("amount") or 0) for c in fs_since("credits", m + "-01"))
         by = {}
         for e in ex: by[e.get("category", "other")] = by.get(e.get("category", "other"), 0) + float(e.get("amount") or 0)
         spent = sum(by.values())
         lines = "\n".join(f"• {c}: {CURRENCY} {v:,.0f}" for c, v in sorted(by.items(), key=lambda x: -x[1]))
         return f"📊 *{m}*\nIncome: {CURRENCY} {inc:,.0f}\nSpent: {CURRENCY} {spent:,.0f}\nNet: {CURRENCY} {inc - spent:,.0f}\n{lines}"
     if cmd == "bills":
-        now = dt.datetime.now(TZ).date()
-        soon = str(now + dt.timedelta(days=7))
-        rows = sorted((r.get("nextDate", ""), r.get("name"), float(r.get("amount") or 0), r.get("type")) for r in fs_list("recurring")
-                      if not r.get("paused") and r.get("nextDate") and r["nextDate"] <= soon)
-        rows += sorted((d.get("dueDate"), f"{'Pay' if d.get('type') == 'i_owe' else 'Collect from'} {d.get('person')}", float(d.get("amount") or 0), "debt")
-                       for d in fs_list("debts") if not d.get("settled") and d.get("dueDate") and d["dueDate"] <= soon)
+        rows, now = due_rows(7)
         if not rows: return "✅ Nothing due in the next 7 days."
-        return "📅 *Next 7 days*\n" + "\n".join(f"• {d}{' ⚠️' if d < str(now) else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a, _ in sorted(rows))
+        return "📅 *Next 7 days*\n" + "\n".join(f"• {d}{' ⚠️' if d < now else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a in rows)
+    if cmd == "today":
+        t = str(dt.datetime.now(TZ).date())
+        ex = [e for e in fs_since("expenses", t) if e.get("date") == t]
+        if not ex: return "🌤️ Nothing spent today."
+        return f"🧾 *Today · {CURRENCY} {sum(float(e.get('amount') or 0) for e in ex):,.0f}*\n" + "\n".join(
+            f"• {e.get('name')}: {CURRENCY} {float(e.get('amount') or 0):,.0f}" for e in sorted(ex, key=lambda e: -float(e.get("amount") or 0))[:15])
     if cmd == "undo":
         st = recall(sender)
         if not st: return "Nothing to undo."
         col, doc_id = st
         forget = {"delete": f"{DOCS}/ak_vault_botstate/{sender}"}
-        if col == "balances":  # restore the balances from before the last "set"
-            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{k}", "fields": {"balance": enc(v)}}, "updateMask": {"fieldPaths": ["balance"]}}
-                       for k, v in json.loads(doc_id).items()] + [forget])
+        if col == "balances":  # undo the last "set" by its difference, so app entries made since are kept
+            fs_commit([balance_write(k, v) for k, v in json.loads(doc_id).items() if v] + [forget])
             return "↩️ Balances put back to what they were."
         try:  # reverse what the doc says NOW (it may have been edited or deleted in the app)
             cur = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
@@ -370,9 +407,14 @@ def handle(ev):
     sender = d.get("chatPhone") or sorted(ids & ALLOWED)[0]
     to = d.get("chat") or sender  # reply in the same chat; works for hidden @lid chats
     text = (d.get("text") or "").strip()
-    if TRIGGER_RE:
+    voice = d.get("type") == "audio"
+    if TRIGGER_RE and not voice:  # voice notes can't carry a caption; the AI checks they say "jin"
         if not TRIGGER_RE.search(text): return  # not for the vault (screenshots need "jin" in the caption)
         text = TRIGGER_RE.sub("", text, count=1).strip(" :,.-")
+    # Claim the message once in Firestore: serverless retries land on fresh instances with no memory.
+    if d.get("id") and not commit_once([{"update": {"name": f"{DOCS}/ak_vault_botstate/m_{hashlib.sha1(d['id'].encode()).hexdigest()[:20]}",
+                                                    "fields": {"at": enc(time.time())}}, "currentDocument": {"exists": False}}]):
+        return
     try:
         out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None
         if out is None and SET_RE.match(text) and not d.get("mediaUrl"):
@@ -386,12 +428,12 @@ def handle(ev):
                     return reply(to, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
                 u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
                 req = urllib.request.Request(u, headers={"User-Agent": "AK-Vault-Bot/1.0", **({"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})})  # never leak the key to S3 URLs
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with urllib.request.urlopen(req, timeout=15) as r:
                     media = r.read(MAX_MEDIA + 1)
                 if len(media) > MAX_MEDIA:
                     return reply(to, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
             if not media and not text:
-                return
+                return reply(to, command(sender, "help"))  # bare "jin"
             accounts = fs_list("accounts")
             debts = [x for x in fs_list("debts") if not x.get("settled")]
             tx = None
@@ -403,11 +445,15 @@ def handle(ev):
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
             items = [x for x in items if isinstance(x, dict)]
             if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
+                if not media and len(parse_balances(text, accounts)) >= 2:
+                    return reply(to, apply_balances(sender, parse_balances(text, accounts)))
                 items = [quick_parse(text) or {}]
-            sb = [x for x in items if x.get("kind") == "set_balances"]
+            sb = [x for x in items if x.get("kind") == "set_balances"] if not media else []  # a forwarded document can't rewrite balances
+            items = [x for x in items if x.get("kind") != "set_balances"]
             if sb:
                 by = {str(a.get("name", "")).lower(): a for a in accounts}
-                pairs = [(by[str(b.get("account", "")).lower()], float(b.get("balance") or 0)) for x in sb for b in x.get("balances") or [] if str(b.get("account", "")).lower() in by]
+                pairs = [(by[str(b.get("account", "")).lower()], to_amount(b.get("balance"))) for x in sb for b in x.get("balances") or []
+                         if str(b.get("account", "")).lower() in by and b.get("balance") not in (None, "")]
                 out = apply_balances(sender, pairs) or "🏦 I couldn't match those accounts. Yours are: " + ", ".join(by)
                 if out: reply(to, out)
                 return
@@ -420,8 +466,28 @@ def handle(ev):
         except Exception: pass
 
 
+def nightly_report():
+    t, m = str(dt.datetime.now(TZ).date()), dt.datetime.now(TZ).strftime("%Y-%m")
+    ex = fs_since("expenses", m + "-01")
+    today = sum(float(e.get("amount") or 0) for e in ex if e.get("date") == t)
+    rows, now = due_rows(1)
+    lines = [f"🌙 *AK Vault · {t}*", f"Spent today: {CURRENCY} {today:,.0f}", f"This month: {CURRENCY} {sum(float(e.get('amount') or 0) for e in ex):,.0f}"]
+    if rows: lines += ["", "📅 *Due by tomorrow*"] + [f"• {d}{' ⚠️ overdue' if d < now else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a in rows]
+    return "\n".join(lines)
+
+
 class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
+        if "cron" in self.path or self.headers.get("User-Agent", "").startswith("vercel-cron"):  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
+            sec = E("CRON_SECRET", "")  # optional: without it, only Vercel's cron agent is accepted (worst case: you get your own report)
+            ok = hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + sec) if sec else self.headers.get("User-Agent", "").startswith("vercel-cron")
+            if not ok:
+                self.send_response(401); self.end_headers(); return
+            to = E("REPORT_TO") or next((n for n in sorted(ALLOWED) if n.startswith("92") and len(n) == 12), "")
+            try:
+                if to: reply(to, nightly_report())
+            except Exception as e:
+                print("report failed:", repr(e), flush=True)
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
 
     def do_POST(self):

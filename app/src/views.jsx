@@ -276,7 +276,7 @@ export function Wealth({ initial = 'debts' }) {
         <div className="ico">{x.type === 'owes_me' ? '📥' : '📤'}</div>
         <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<DebtForm item={x} onClose={() => open(null)} />)}><div className="t">{x.person}</div>{!x.settled && <div className={`num ${x.type === 'owes_me' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(x.amount)}</div>}
           <div className={`mut ${overdue ? 'out' : ''}`}>{x.settled ? 'Settled ✓' : `${x.type === 'owes_me' ? 'Owes you' : 'You owe'}${x.dueDate ? ` · due ${dayLabel(x.dueDate)}` : ''}${overdue ? ' · OVERDUE' : ''}`}</div></button>
-        {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${x.phone || ''}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the ${fmt(x.amount)} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
+        {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${String(x.phone || '').replace(/^0/, '92')}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the Rs ${num(x.amount).toLocaleString('en-IN')} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
         {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>{x.type === 'owes_me' ? 'Received' : 'Pay'}</button>}
         {!x.settled && <button className="iconbtn" aria-label={`Mark ${x.person} settled`} title="Mark settled (no money moved)" onClick={async () => { if (confirm(`Mark ${fmt(x.amount)} with ${x.person} as settled? No account balance changes.`)) { await db.update('debts', x.id, { settled: true, settledAt: new Date().toISOString() }); toast(`✅ Settled with ${x.person}`, 'success') } }}>✓</button>}</div> })}</div>
         : <Empty icon="🤝" text="Track money lent and borrowed, with instalments." />}
@@ -296,9 +296,10 @@ export function Wealth({ initial = 'debts' }) {
 function Zakat() {
   const { d, fmt } = useApp()
   const [silver, setSilver] = useState(() => localStorage.getItem('ak_silver_tola') || '')
-  const cash = sum(d.accounts.filter(a => a.type !== 'credit'), a => Math.max(0, num(a.balance)))
+  const cash = sum(d.accounts.filter(a => a.type !== 'credit'), a => Math.max(0, num(a.balance))) + sum(d.goals.filter(g => g.deductFromAccount), g => g.saved) // goal savings are still yours
+  const card = sum(d.accounts.filter(a => a.type === 'credit'), a => Math.max(0, -num(a.balance))) // what you owe on cards/loans
   const inv = sum(d.investments.filter(i => i.type !== 'real_estate'), i => i.value) // a home you live in is not zakatable
-  const lent = sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)), owe = sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled))
+  const lent = sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)), owe = sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled)) + card
   const wealth = Math.max(0, cash + inv + lent - owe), z = zakat(wealth, silver)
   return <div className="card" style={{ marginTop: 12 }}>
     <h2>Zakat calculator</h2>

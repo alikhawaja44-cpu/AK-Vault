@@ -8,8 +8,14 @@ ACCS = {"documents": [{"name": "x/ak_vault_accounts/a1", "fields": {"name": {"st
                       {"name": "x/ak_vault_accounts/a2", "fields": {"name": {"stringValue": "JazzCash"}, "balance": {"doubleValue": 500}}}]}
 
 
-STATE = {}
+STATE, CLAIMED = {}, set()
+import io
 def fake(method, url, body=None, headers=None, raw=False, timeout=60):
+    ws = (body or {}).get("writes", []) if isinstance(body, dict) else []
+    if ws and all("/ak_vault_botstate/m_" in w.get("update", {}).get("name", "") for w in ws):  # message claim
+        n = ws[0]["update"]["name"]
+        if n in CLAIMED: raise urllib.error.HTTPError(url, 409, "exists", {}, io.BytesIO(b"ALREADY_EXISTS"))
+        CLAIMED.add(n); return {}
     calls.append((method, url, body))
     for w in (body or {}).get("writes", []) if isinstance(body, dict) else []:
         if "ak_vault_botstate/" in w.get("update", {}).get("name", ""): STATE[w["update"]["name"].rsplit("/", 1)[1]] = w["update"]
@@ -140,7 +146,63 @@ txt = [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
 assert "Balances updated" in txt and "1,50,000" not in txt and "150,000" in txt, txt
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "J2", "text": "jin undo"}}); time.sleep(0.4)
 w = [b for m, u, b in calls if u.endswith(":commit?key=k")][0]["writes"]
-assert {x["update"]["name"].rsplit("/", 1)[1]: x["update"]["fields"]["balance"]["doubleValue"] for x in w if "update" in x} == {"a1": 10000.0, "a2": 500.0} and "botstate" in w[-1]["delete"], w
+assert {x["transform"]["document"].rsplit("/", 1)[1]: x["transform"]["fieldTransforms"][0]["increment"]["doubleValue"] for x in w if "transform" in x} == {"a1": -140000.0, "a2": -2500.0} and "botstate" in w[-1]["delete"], w
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "J3", "text": "jin 100 tea HBL"}}); time.sleep(0.4)
 assert any("ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls if u.endswith(":commit?key=k")), "jin expense should save"
+# --- budget warning, today, nightly report, cron auth ---
+import datetime as _dt
+m0 = _dt.datetime.now(bot.TZ).strftime("%Y-%m-01"); t0 = str(_dt.datetime.now(bot.TZ).date())
+bot.fs_list = lambda c: [{"category": "food", "limit": 10000}] if c == "budgets" else []
+bot.fs_since = lambda c, d: [{"category": "food", "amount": 9000, "date": t0, "name": "KFC"}] if c == "expenses" else []
+assert "90%" in bot.budget_note("food") and bot.budget_note("fuel") == ""
+bot.fs_since = lambda c, d: [{"category": "food", "amount": 12000, "date": t0, "name": "KFC"}] if c == "expenses" else []
+assert "exceeded" in bot.budget_note("food")
+assert "12,000" in bot.command("x", "today") and "KFC" in bot.command("x", "today")
+rep = bot.nightly_report(); assert "Spent today" in rep and "12,000" in rep, rep
+import os as _os
+_os.environ["CRON_SECRET"] = "cs"; bot.ALLOWED = {"923134237229", "89657660428457"}
+def get(path, auth=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Authorization": auth} if auth else {})
+    try: return urllib.request.urlopen(req).status
+    except urllib.error.HTTPError as e: return e.code
+calls.clear(); assert get("/cron") == 401 and not calls
+assert get("/cron", "Bearer cs") == 200
+time.sleep(0.2); sent = [b for m, u, b in calls if "/message/vault/text" in u]
+assert sent and sent[-1]["number"] == "923134237229", sent
+assert get("/") == 200
+# --- deep-scan regressions ---
+assert bot.to_amount("Rs. 1,500") == 1500 and bot.to_amount("1.5k") == 1500 and bot.to_amount("2 lakh") == 200000 and bot.to_amount(None) == 0
+assert bot.match_debt([{"type": "i_owe", "person": "Ali", "amount": 5}], "Alishba", "i_owe") is None
+assert bot.match_debt([{"type": "i_owe", "person": "Usman Ali", "amount": 5}], "usman", "i_owe")
+a2 = [{"id": "h", "name": "HBL"}, {"id": "hs", "name": "HBL Savings"}]
+assert bot.pick_account(a2, "", "paid from hbl savings")["id"] == "hs"
+# retry of the same message (fresh instance, no memory) is not processed twice
+bot.ALLOWED = {"923001234567"}; bot._seen.clear(); bot.fs_list = lambda c: [dict(x) for x in accs] if c == "accounts" else []
+calls.clear(); m1 = {**msg, "data": {**msg["data"], "id": "R1", "text": "jin 700 lunch HBL"}}
+post(m1); time.sleep(0.3); bot._seen.clear(); post(m1); time.sleep(0.3)
+assert sum("ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls if u.endswith(":commit?key=k")) == 1
+# AI off: balance statement is not booked as an expense
+bot.GEMINI_KEY = ""; calls.clear(); post({**msg, "data": {**msg["data"], "id": "R2", "text": "jin HBL 150000, JazzCash 3000"}}); time.sleep(0.3)
+assert not any("ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls if u.endswith(":commit?key=k"))
+assert "Balances updated" in [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
+# AI set_balances from a screenshot is refused; missing balance skipped
+bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "set_balances", "balances": [{"account": "HBL", "balance": None}]}
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "R3", "text": "jin hbl update"}}); time.sleep(0.3)
+assert not any(u.endswith(":commit?key=k") and "balance" in json.dumps(b) and "ak_vault_accounts" in json.dumps(b) for m, u, b in calls)
+bot.GEMINI_KEY = ""
+# bare "jin" answers with help
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "R4", "text": "jin"}}); time.sleep(0.3)
+assert "AK Vault bot" in [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
+# voice note passes the trigger gate (AI decides)
+seen = []; bot.ai_extract = lambda *a: seen.append(1) or {"kind": "ignore"}; bot.GEMINI_KEY = "x"
+bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: (b"OGG" if raw else fake(m, u, b, headers, raw, timeout))
+class _R:
+    def __init__(s): s.d = b"OGG"
+    def read(s, n=-1): return s.d
+    def __enter__(s): return s
+    def __exit__(s, *a): pass
+_orig = urllib.request.urlopen; bot.urllib.request.urlopen = lambda req, timeout=0: _orig(req) if str(getattr(req, 'full_url', req)).startswith('http://127.0.0.1') else _R()
+post({**msg, "data": {**msg["data"], "id": "R5", "text": "", "type": "audio", "mimetype": "audio/ogg; codecs=opus", "mediaUrl": "/m/x.ogg"}}); time.sleep(0.3)
+bot.urllib.request.urlopen = _orig; bot.http = fake; bot.GEMINI_KEY = ""
+assert seen, "voice note should reach the AI"
 print("all checks passed")

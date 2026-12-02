@@ -9,7 +9,7 @@ Start every message with **JIN** (anything else on the number is ignored). The e
 | `+80000 salary Meezan` | Income, Salary, into Meezan |
 | Payment screenshot (JazzCash, Easypaisa, bank app) | Gemini reads the amount, merchant, date and account |
 | Receipt PDF or voice note | Same |
-| `balance` / `month` / `bills` / `undo` / `help` | Balances, this month's summary, what's due in 7 days, remove the last entry |
+| `jin balance` / `jin today` / `jin month` / `jin bills` / `jin undo` / `jin help` | Balances, this month's summary, what's due in 7 days, remove the last entry |
 
 Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (one doc per WhatsApp message).
 
@@ -35,3 +35,10 @@ Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (
 6. Send `help` to the bot number from your phone.
 
 Test locally: `python3 test_bot.py`.
+
+## Nightly report
+Every night at 9 pm (PKT) Vercel Cron calls `/cron` and the bot WhatsApps you today's spending, the month total and anything due tomorrow.
+Optional env: `REPORT_TO` (number to send it to; default = your first number in `ALLOWED_NUMBERS`), `CRON_SECRET`.
+
+## Budget warnings
+After a WhatsApp expense, the reply warns when that category passes 80% of its monthly budget.

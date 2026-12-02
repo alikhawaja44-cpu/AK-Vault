@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { useApp, Head, Field, Input, Select, Seg, SimpleForm, DeleteBtn } from './ui.jsx'
 import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum } from './money.js'
@@ -28,15 +28,21 @@ export function TxForm({ kind: k0 = 'expenses', item, onClose }) {
   const onName = name => { set(exp ? { name } : { source: name }); const g = exp && !catTouched && guess(name); if (g) set({ category: g }) }
   const addTag = () => { const t = tag.trim().replace(/^#/, ''); if (t && !v.tags.includes(t)) set({ tags: [...v.tags, t] }); setTag('') }
 
+  const busy = useRef(false) // a double tap must never book twice
   async function submit(e) {
     e.preventDefault()
+    if (busy.current) return
     if (!v.accountId && !(item && !item.accountId)) return toast('Select an account', 'error')
     if (v.accountId && !acc) return toast('That account was deleted — pick another', 'error')
     const base = { amount: num(v.amount), date: v.date, accountId: v.accountId, note: v.note || '', tags: v.tags, isRecurring: !!item?.isRecurring, frequency: item?.frequency || 'monthly' }
     const data = exp ? { ...base, name: String(v.name || '').trim(), category: v.category, customCategoryName: v.category === 'other' ? v.customCategoryName || '' : '' }
       : { ...base, source: String(v.source || '').trim(), incomeCategory: v.incomeCategory, accountName: acc?.name || '' }
-    try { await db.saveTx(kind, data, item) } catch (x) { return toast(x.message, 'error') }
-    await db.bumpTags(v.tags.filter(t => !(item?.tags || []).includes(t)), d.tags)
+    busy.current = true
+    // New entries: don't wait for the server, so it works offline (Firestore syncs later). Edits need a live read.
+    const saving = db.saveTx(kind, data, item)
+    if (item) { try { await saving } catch (x) { busy.current = false; return toast(x.message, 'error') } }
+    else saving.catch(x => toast(`Not saved: ${x.message}`, 'error'))
+    db.bumpTags(v.tags.filter(t => !(item?.tags || []).includes(t)), d.tags).catch(() => {})
     const after = !acc ? 0 : num(acc.balance) + (exp ? -1 : 1) * base.amount + (item && item.accountId === v.accountId ? (exp ? 1 : -1) * num(item.amount) : 0)
     toast(acc && after < 0 ? `Saved — ${acc.name} is now ${fmt(after)}` : `${exp ? 'Expense' : 'Income'} saved`, after < 0 ? 'warning' : 'success')
     onClose()
@@ -74,11 +80,14 @@ export function SplitForm({ onClose }) {
   const [parts, setParts] = useState([{ category: 'groceries', amount: '', name: '' }, { category: 'shopping', amount: '', name: '' }])
   const total = sum(parts)
   const setPart = (i, p) => setParts(ps => ps.map((x, j) => j === i ? { ...x, ...p } : x))
+  const busy = useRef(false)
   return <form onSubmit={async e => {
     e.preventDefault()
+    if (busy.current) return
     const ok = parts.filter(p => num(p.amount) > 0)
     if (!base.accountId || ok.length < 2) return toast('Pick an account and at least 2 parts', 'error')
-    await db.saveSplit({ ...base, tags: ['split'], isRecurring: false, frequency: 'monthly', customCategoryName: '' }, ok)
+    busy.current = true
+    db.saveSplit({ ...base, tags: ['split'], isRecurring: false, frequency: 'monthly', customCategoryName: '' }, ok).catch(x => toast(`Not saved: ${x.message}`, 'error'))
     toast(`Split of ${fmt(total)} saved`, 'success'); onClose()
   }}>
     <Head title="Split a payment" onClose={onClose} />
@@ -141,8 +150,9 @@ export function DebtForm({ item, onClose }) {
       { k: 'amount', label: item ? 'Remaining amount' : 'Amount', type: 'number', min: '0', required: true }, { k: 'dueDate', label: 'Due date', type: 'date' },
       ...(item ? [] : [{ k: 'accountId', label: 'Money left / came into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]), { k: 'note', label: 'Note' }]}
     onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type, note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId); toast('Saved', 'success') }}
-    onDelete={item && (() => db.remove('debts', item.id))} />
-    {paid.length > 0 && <><h3>Payments</h3>{paid.map(p => <div key={p.id} className="row between mut" style={{ padding: '4px 0' }}><span>{p.date}</span><span className="num">{fmt(p.amount)}</span></div>)}</>}</>
+    onDelete={item && (() => db.deleteDebt(item, d.debtpayments))} />
+    {paid.length > 0 && <><h3>Payments</h3>{paid.map(p => <div key={p.id} className="row between mut" style={{ padding: '4px 0' }}><span>{p.date}{String(p.note || '').startsWith('WhatsApp') ? ' 💬' : ''}</span><span className="row" style={{ gap: 8 }}><span className="num">{fmt(p.amount)}</span>
+      <button type="button" className="chip" onClick={async () => { if (confirm(`Undo this ${fmt(p.amount)} payment? The debt and account go back.`)) { await db.deletePayment(p, item); toast('Payment undone', 'success'); onClose() } }}>Undo</button></span></div>)}</>}</>
 }
 
 export function PayDebtForm({ debt, onClose }) {
@@ -165,7 +175,13 @@ export function BudgetForm({ item, onClose }) {
   const { d, toast } = useApp()
   return <SimpleForm title="Monthly budget" onClose={onClose} initial={item || { category: 'food', limit: '' }}
     fields={[{ k: 'category', label: 'Category', options: CATS.map(c => ({ v: c.id, l: `${c.icon} ${c.name}` })) }, { k: 'limit', label: 'Monthly limit', type: 'number', min: '1', required: true }]}
-    onSubmit={async v => { const ex = item || d.budgets.find(b => b.category === v.category); ex ? await db.update('budgets', ex.id, { category: v.category, limit: num(v.limit) }) : await db.add('budgets', { category: v.category, limit: num(v.limit) }); toast('Budget saved', 'success') }}
+    onSubmit={async v => {
+      const other = d.budgets.find(b => b.category === v.category && b.id !== item?.id) // one budget per category
+      const ex = other || item
+      ex ? await db.update('budgets', ex.id, { category: v.category, limit: num(v.limit) }) : await db.add('budgets', { category: v.category, limit: num(v.limit) })
+      if (other && item) await db.remove('budgets', item.id)
+      toast('Budget saved', 'success')
+    }}
     onDelete={item && (() => db.remove('budgets', item.id))} />
 }
 
@@ -190,8 +206,8 @@ export function GoalForm({ item, onClose }) {
       { k: 'target', label: 'Target amount', type: 'number', min: '1', required: true }, { k: 'deadline', label: 'Deadline', type: 'date' },
       { k: 'accountId', label: 'Savings account (optional)', options: [{ v: '', l: 'None' }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] },
       { k: 'deductFromAccount', label: 'Deduct contributions from that account', type: 'check' }, { k: 'note', label: 'Note' }]}
-    onSubmit={async v => { const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
-    onDelete={item && (() => db.remove('goals', item.id))} />
+    onSubmit={async v => { if (v.deductFromAccount && !v.accountId) { toast('Pick the account to deduct from', 'error'); throw new Error('account') } const x = { name: v.name, target: num(v.target), icon: v.icon, deadline: v.deadline, note: v.note, accountId: v.accountId, deductFromAccount: !!v.deductFromAccount, color: item?.color || 'rgb(var(--p))' }; item ? await db.update('goals', item.id, x) : await db.add('goals', { ...x, saved: 0 }); toast('Goal saved', 'success') }}
+    onDelete={item && (() => db.deleteGoal(item))} />
 }
 
 export function GoalDepositForm({ goal, onClose }) {

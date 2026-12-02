@@ -41,8 +41,8 @@ export const Empty = ({ icon, text, action, onAction }) => <div className="card"
 
 // Two-tap delete: first tap arms it, second tap deletes. No stacked dialogs.
 export function DeleteBtn({ onDelete, label = 'Delete' }) {
-  const [armed, setArmed] = useState(false)
-  return <button type="button" className="btn danger" onClick={async () => { if (!armed) { setArmed(true); setTimeout(() => setArmed(false), 3000); return } await onDelete() }}>{armed ? 'Tap again to confirm' : label}</button>
+  const [armed, setArmed] = useState(false), [busy, setBusy] = useState(false)
+  return <button type="button" className="btn danger" disabled={busy} onClick={async () => { if (!armed) { setArmed(true); setTimeout(() => setArmed(false), 3000); return } setBusy(true); try { await onDelete() } finally { setBusy(false) } }}>{busy ? 'Deleting…' : armed ? 'Tap again to confirm' : label}</button>
 }
 
 // Generic small form: fields = [{k, label, type, options, required}]

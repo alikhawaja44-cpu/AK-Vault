@@ -55,11 +55,14 @@ export async function saveTx(kind, data, old) {
   })
 }
 
+// Refund only if the entry still exists (it may already be gone via the bot's undo or another device).
 export async function deleteTx(kind, t) {
-  const b = writeBatch(db)
-  bal(b, t.accountId, (kind === 'expenses' ? 1 : -1) * num(t.amount))
-  b.delete(ref(kind, t.id))
-  await b.commit()
+  await runTransaction(db, async tx => {
+    const cur = (await tx.get(ref(kind, t.id))).data()
+    if (!cur) return
+    bal(tx, cur.accountId, (kind === 'expenses' ? 1 : -1) * num(cur.amount))
+    tx.delete(ref(kind, t.id))
+  })
 }
 
 // One payment split over several categories: N expense docs, one balance change.
@@ -78,9 +81,11 @@ export async function transfer(from, to, amount, note, date) {
 }
 
 export async function deleteTransfer(t) {
-  const b = writeBatch(db)
-  bal(b, t.from, num(t.amount)); bal(b, t.to, -num(t.amount)); b.delete(ref('transfers', t.id))
-  await b.commit()
+  await runTransaction(db, async tx => {
+    const cur = (await tx.get(ref('transfers', t.id))).data()
+    if (!cur) return
+    bal(tx, cur.from, num(cur.amount)); bal(tx, cur.to, -num(cur.amount)); tx.delete(ref('transfers', t.id))
+  })
 }
 
 export async function adjustBalance(accountId, delta) {
@@ -103,11 +108,44 @@ export async function addDebt(x, accountId) {
   await b.commit()
 }
 
+// Reads the debt in a transaction so a WhatsApp payment at the same moment isn't overwritten.
 export async function payDebt(debt, amount, accountId) {
-  const b = writeBatch(db), left = Math.max(0, num(debt.amount) - num(amount))
-  b.set(ref('debtpayments'), { debtId: debt.id, person: debt.person, amount: num(amount), date: today(), accountId: accountId || '', createdAt: now() })
-  b.update(ref('debts', debt.id), left === 0 ? { amount: 0, settled: true, settledAt: now() } : { amount: left })
-  if (accountId) bal(b, accountId, (debt.type === 'i_owe' ? -1 : 1) * num(amount)) // paying back = money out, being paid = money in
+  await runTransaction(db, async tx => {
+    const cur = (await tx.get(ref('debts', debt.id))).data()
+    if (!cur) throw new Error('This debt was deleted')
+    const pay = Math.min(num(amount), num(cur.amount)), left = num(cur.amount) - pay
+    const delta = accountId ? (cur.type === 'i_owe' ? -1 : 1) * pay : 0 // paying back = money out, being paid = money in
+    tx.set(ref('debtpayments'), { debtId: debt.id, person: cur.person, amount: pay, date: today(), accountId: accountId || '', accountDelta: delta, createdAt: now() })
+    tx.update(ref('debts', debt.id), left <= 0 ? { amount: 0, settled: true, settledAt: now() } : { amount: left })
+    bal(tx, accountId, delta)
+  })
+}
+
+// Undo one payment: amount back on the debt, debt reopened, account reversed.
+export async function deletePayment(p, debt) {
+  const b = writeBatch(db)
+  const delta = p.accountDelta ?? (p.accountId ? (debt?.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0)
+  bal(b, p.accountId, -num(delta))
+  if (debt) b.update(ref('debts', debt.id), { amount: increment(num(p.amount)), settled: false })
+  b.delete(ref('debtpayments', p.id))
+  await b.commit()
+}
+
+// Deleting a debt that moved money (lent from / borrowed into an account) puts that money back.
+export async function deleteDebt(debt, payments = []) {
+  const mine = payments.filter(p => p.debtId === debt.id), b = writeBatch(db)
+  const orig = num(debt.amount) + mine.reduce((s, p) => s + num(p.amount), 0)
+  if (debt.accountId) bal(b, debt.accountId, (debt.type === 'owes_me' ? 1 : -1) * orig)
+  for (const p of mine) { bal(b, p.accountId, -num(p.accountDelta ?? (p.accountId ? (debt.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0))); b.delete(ref('debtpayments', p.id)) }
+  b.delete(ref('debts', debt.id))
+  await b.commit()
+}
+
+// Deleting a goal that took money from an account returns what was saved.
+export async function deleteGoal(goal) {
+  const b = writeBatch(db)
+  if (goal.deductFromAccount) bal(b, goal.accountId, num(goal.saved))
+  b.delete(ref('goals', goal.id))
   await b.commit()
 }
 
