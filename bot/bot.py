@@ -37,9 +37,15 @@ _seen, _seen_lock = {}, threading.Lock()  # message ids already handled (cold-st
 
 def http(method, url, body=None, headers=None, raw=False, timeout=60):
     data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = r.read()
+    # Cloudflare (in front of wa.aknubes.com) blocks the default "Python-urllib" agent with 403.
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "User-Agent": "AK-Vault-Bot/1.0", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = r.read()
+    except urllib.error.HTTPError as e:
+        body_ = e.read(); e.read = lambda *a: body_  # keep the body readable for callers (ALREADY_EXISTS checks)
+        print(f"HTTP {e.code} from {url.split('?')[0]}: {body_[:300]!r}", flush=True)
+        raise
     return out if raw else json.loads(out or b"{}")
 
 
@@ -340,7 +346,7 @@ def handle(ev):
                 if mime.split(";")[0] not in MEDIA_OK:
                     return reply(to, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
                 u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
-                req = urllib.request.Request(u, headers={"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})  # never leak the key to S3 URLs
+                req = urllib.request.Request(u, headers={"User-Agent": "AK-Vault-Bot/1.0", **({"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})})  # never leak the key to S3 URLs
                 with urllib.request.urlopen(req, timeout=60) as r:
                     media = r.read(MAX_MEDIA + 1)
                 if len(media) > MAX_MEDIA:
