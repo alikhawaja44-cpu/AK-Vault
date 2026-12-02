@@ -1,6 +1,7 @@
 import hashlib, hmac, json, os, threading, time, urllib.request
 os.environ.update(WEBHOOK_SECRET="s3cret", ALLOWED_NUMBERS="923001234567", FIREBASE_API_KEY="k", AKWA_INSTANCE="vault")
 import bot
+REAL_FS_SINCE = bot.fs_since
 
 calls = []
 DOC = {"name": "x/ak_vault_expenses/wa", "updateTime": "t1", "fields": {"amount": {"doubleValue": 1500}, "accountId": {"stringValue": "a1"}}}
@@ -205,4 +206,18 @@ _orig = urllib.request.urlopen; bot.urllib.request.urlopen = lambda req, timeout
 post({**msg, "data": {**msg["data"], "id": "R5", "text": "", "type": "audio", "mimetype": "audio/ogg; codecs=opus", "mediaUrl": "/m/x.ogg"}}); time.sleep(0.3)
 bot.urllib.request.urlopen = _orig; bot.http = fake; bot.GEMINI_KEY = ""
 assert seen, "voice note should reach the AI"
+# --- deep-scan-3 regressions ---
+assert bot.to_amount("-2,500") == -2500 and bot.to_amount("Rs. 1,500") == 1500
+assert bot.quick_parse("2 coffees 500")["amount"] == 500
+acc3 = [{"id": "c", "name": "Cash"}]
+assert bot.parse_balances("set JazzCash 3000", acc3) == [], "Cash must not match inside JazzCash"
+assert bot.parse_balances("set HBL -5000", [{"id": "h", "name": "HBL"}])[0][1] == -5000
+assert "couldn't find" in bot.record("x", "neg1", {"kind": "expense", "amount": 0}, [{"id": "h", "name": "HBL"}])
+_rq, _http = [], bot.http
+bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: [{"document": {"name": f"x/y/{n}", "fields": {"date": {"stringValue": dd}}}} for n, dd in
+    (("ok", t0), ("future", "2999-01-01"), ("old", "2000-01-01"))]
+assert [x["id"] for x in REAL_FS_SINCE("expenses", m0)] == ["ok"]
+bot.http = _http
+bot.reply = lambda *a: (_ for _ in ()).throw(OSError("wa down"))
+bot.say("1", "hi")  # must not raise
 print("all checks passed")
