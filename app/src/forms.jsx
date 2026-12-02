@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { useApp, Head, Field, Input, Select, Seg, SimpleForm, DeleteBtn } from './ui.jsx'
-import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum } from './money.js'
+import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum, FIAT, CRYPTO, symbolOf, perUnit } from './money.js'
+
+const CUR_OPTS = [...FIAT.map(c => ({ v: c, l: `${symbolOf(c)} · ${c}` })), ...Object.keys(CRYPTO).map(c => ({ v: c, l: `🪙 ${c}` }))]
 import * as db from './db.js'
 
 const accOpts = accounts => [{ v: '', l: 'Select account' }, ...accounts.map(a => ({ v: a.id, l: `${a.name}` }))]
@@ -11,8 +13,9 @@ function CatGrid({ list, value, onChange }) {
 }
 
 // Expense / income (add + edit). kind: 'expenses' | 'credits'
-export function TxForm({ kind: k0 = 'expenses', item, onClose }) {
+export function TxForm({ kind: k0 = 'expenses', item: shown, onClose }) {
   const { d, toast, fmt } = useApp()
+  const item = shown?._orig || shown // foreign-currency entries: edit the real amount, not the converted one
   const [kind, setKind] = useState(k0)
   const exp = kind === 'expenses'
   const [v, setV] = useState(() => item ? { ...item, tags: item.tags || [] } : {
@@ -112,20 +115,26 @@ export function TransferForm({ onClose }) {
   return <SimpleForm title="Transfer between accounts" onClose={onClose} submit="Transfer"
     initial={{ from: d.accounts[0]?.id || '', to: d.accounts[1]?.id || '', amount: '', date: today(), note: '' }}
     fields={[{ k: 'from', label: 'From', options: accOpts(d.accounts), required: true }, { k: 'to', label: 'To', options: accOpts(d.accounts), required: true },
-      { k: 'amount', label: 'Amount', type: 'number', min: '0.01', required: true }, { k: 'date', label: 'Date', type: 'date' }, { k: 'note', label: 'Note' }]}
+      { k: 'amount', label: 'Amount sent (in the From account\'s currency)', type: 'number', min: '0.01', required: true },
+      { k: 'received', label: 'Amount received — only if the currencies differ (blank = live rate)', type: 'number', min: '0' }, { k: 'date', label: 'Date', type: 'date' }, { k: 'note', label: 'Note' }]}
     onSubmit={async v => {
       if (v.from === v.to) { throw new Error('Choose two different accounts') }
-      await db.transfer(v.from, v.to, v.amount, v.note, v.date); toast(`${fmt(v.amount)} moved`, 'success')
+      const [a, b] = [v.from, v.to].map(id => d.accounts.find(x => x.id === id))
+      const got = (a?.currency || d.base) === (b?.currency || d.base) ? num(v.amount)
+        : num(v.received) || num(v.amount) * (perUnitOf(a, d) / perUnitOf(b, d))
+      await db.transfer(v.from, v.to, v.amount, v.note, v.date, got); toast(`Moved · received ${num(got).toLocaleString('en-IN', { maximumFractionDigits: 6 })} ${b?.currency || d.base}`, 'success')
     }} />
 }
 
 export function AccountForm({ item, onClose }) {
   const { d, toast } = useApp()
   return <SimpleForm title={item ? 'Edit account' : 'Add account'} onClose={onClose}
-    initial={item || { name: '', balance: '', type: 'bank', color: '#14b8a6' }}
-    fields={[{ k: 'name', label: 'Name (e.g. HBL, JazzCash, Cash)', required: true }, ...(item ? [] : [{ k: 'balance', label: 'Opening balance', type: 'number', required: true }]),
+    initial={item ? { currency: d.base, ...item } : { name: '', balance: '', type: 'bank', color: '#14b8a6', currency: d.base }}
+    fields={[{ k: 'name', label: 'Name (e.g. HBL, JazzCash, Binance, Yen cash)', required: true },
+      ...(item && num(item.balance) !== 0 ? [] : [{ k: 'currency', label: 'Currency (yen cash, Binance USDT, BTC…)', options: CUR_OPTS }]), // changing units of money already in it would silently revalue it
+      ...(item ? [] : [{ k: 'balance', label: 'Opening balance (in that currency)', type: 'number', required: true }]),
       { k: 'type', label: 'Type', options: ACCOUNT_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'color', label: 'Colour', type: 'color' }]}
-    onSubmit={async v => { item ? await db.update('accounts', item.id, { name: v.name, type: v.type, color: v.color }) : await db.add('accounts', { ...v, balance: num(v.balance) }); toast('Account saved', 'success') }}
+    onSubmit={async v => { item ? await db.update('accounts', item.id, { name: v.name, type: v.type, color: v.color, currency: v.currency || d.base }) : await db.add('accounts', { ...v, balance: num(v.balance) }); toast('Account saved', 'success') }}
     onDelete={item && (async () => {
       const used = [...d.expenses, ...d.credits, ...d.recurring, ...d.goals, ...d.debts, ...d.debtpayments].filter(t => t.accountId === item.id).length + d.transfers.filter(t => t.from === item.id || t.to === item.id).length
       if (used) { throw new Error(`${used} entries/recurring rules use ${item.name}. Move or delete them first.`) }
@@ -164,10 +173,12 @@ export function PayDebtForm({ debt, onClose }) {
 }
 
 export function InvestmentForm({ item, onClose }) {
-  const { toast } = useApp()
+  const { toast, d } = useApp()
   return <SimpleForm title={item ? 'Edit investment' : 'Track investment'} onClose={onClose} initial={item || { name: '', value: '', type: 'stocks', note: '' }}
-    fields={[{ k: 'name', label: 'Name', required: true }, { k: 'value', label: 'Current value', type: 'number', required: true }, { k: 'type', label: 'Type', options: INV_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'note', label: 'Note' }]}
-    onSubmit={async v => { const x = { name: v.name, type: v.type, note: v.note, value: num(v.value) }; item ? await db.update('investments', item.id, x) : await db.add('investments', x); toast('Saved', 'success') }}
+    fields={[{ k: 'name', label: 'Name', required: true }, { k: 'symbol', label: 'Live price (optional): coin or currency', options: [{ v: '', l: 'None — I type the value' }, ...CUR_OPTS.filter(o => o.v !== d.base)] },
+      { k: 'qty', label: 'Quantity held (for live price, e.g. 0.05 BTC, 500 USDT)', type: 'number', min: '0' },
+      { k: 'value', label: 'Current value (used when no live price)', type: 'number', required: true }, { k: 'type', label: 'Type', options: INV_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'note', label: 'Note' }]}
+    onSubmit={async v => { const x = { name: v.name, type: v.type, note: v.note, value: num(v.value), symbol: v.symbol || '', qty: num(v.qty) }; item ? await db.update('investments', item.id, x) : await db.add('investments', x); toast('Saved', 'success') }}
     onDelete={item && (() => db.remove('investments', item.id))} />
 }
 
@@ -216,3 +227,6 @@ export function GoalDepositForm({ goal, onClose }) {
     fields={[{ k: 'amount', label: 'Amount (negative to withdraw)', type: 'number', required: true }]}
     onSubmit={async v => { if (num(v.amount) < 0 && -num(v.amount) > num(goal.saved)) toast(`Only ${fmt(goal.saved)} saved — withdrawing that`, 'warning'); await db.addToGoal(goal, v.amount); toast(num(goal.saved) + num(v.amount) >= num(goal.target) ? `🎉 ${goal.name} reached!` : `${fmt(v.amount)} added`, 'success') }} />
 }
+
+// Value of one unit of an account's currency in the base currency (1 when unknown).
+const perUnitOf = (a, d) => perUnit(a?.currency || d.base, d.base, d.rates) ?? 1

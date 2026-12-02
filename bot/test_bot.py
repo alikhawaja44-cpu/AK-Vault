@@ -266,4 +266,21 @@ assert "HBL → JazzCash" in out and "5,000" in out, out
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
 assert "ak_vault_transfers/wa_" in w[0]["update"]["name"] and len(w) == 3
 assert "Which two" in bot.record("x", "T2", {"kind": "transfer", "amount": 5, "from": "HBL", "to": "HBL"}, A2)
+# --- currencies ---
+bot._rates.update(fx={"JPY": 0.58, "USD": 0.0036}, crypto={"tether": 280.0}, at=time.time() + 1e9)
+assert abs(bot.per_unit("JPY") - 1 / 0.58) < 1e-9 and bot.per_unit("USDT") == 280 and bot.per_unit("PKR") == 1
+assert bot.money(40000, "JPY") == "¥ 40,000" and bot.money(0.5, "BTC") == "0.5 BTC"
+assert round(bot.convert(20, "USD", "PKR")) == 5556
+calls.clear(); acc_y = {"id": "y", "name": "Home Cash", "balance": 0, "currency": "JPY"}
+out = bot.do_actions("923001234567", [{"type": "set_currency", "account": "home cash", "currency": "jpy", "balance": 40000}], [acc_y])[0][0]
+assert "now in JPY" in out and "¥ 40,000" in out, out
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]
+assert w["update"]["fields"]["currency"] == {"stringValue": "JPY"} and w["updateMask"]["fieldPaths"] == ["currency", "balance"]
+calls.clear(); out = bot.record("923001234567", "FX1", {"kind": "expense", "amount": 20, "currency": "USD", "name": "Netflix", "account": "HBL"}, [{"id": "h", "name": "HBL", "balance": 10000}])
+assert "Rs 5,556" in out and "($ 20)" in out, out
+out = bot.record_transfer("923001234567", "FX2", {"amount": 100, "from": "Binance", "to": "HBL"}, [{"id": "b", "name": "Binance", "currency": "USDT", "balance": 500}, {"id": "h", "name": "HBL", "balance": 0}])
+assert "100 USDT → Rs 28,000" in out, out
+bot.fs_list = lambda c: [{"id": "y", "name": "Home Cash", "balance": 40000, "currency": "JPY"}, {"id": "h", "name": "HBL", "balance": 1000}] if c == "accounts" else []
+b = bot.command("x", "balance"); assert "¥ 40,000 ≈ Rs 68,966" in b and "Total: Rs 69,966" in b, b
+assert bot.ACTION_RE.search("Home Cash should be in yen")
 print("all checks passed")

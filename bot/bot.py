@@ -22,6 +22,10 @@ MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flas
 BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
+BASE = E("BASE_CURRENCY", "PKR").upper()  # app's currency; accounts may hold others (JPY cash, USDT on Binance)
+CRYPTO = {"USDT": "tether", "USDC": "usd-coin", "BTC": "bitcoin", "ETH": "ethereum", "BNB": "binancecoin", "SOL": "solana", "XRP": "ripple", "DOGE": "dogecoin",
+          "TRX": "tron", "TON": "the-open-network", "ADA": "cardano", "LTC": "litecoin", "PEPE": "pepe", "SHIB": "shiba-inu", "XAU": "tether-gold"}  # same list as the app
+SYMBOLS = {"PKR": CURRENCY, "USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CNY": "CN¥", "INR": "₹", "TRY": "₺", "THB": "฿"}
 SYNC = bool(E("VERCEL"))
 TRIGGER = E("TRIGGER", "jin").strip()  # only messages containing this word are handled ("" = all)
 TRIGGER_RE = re.compile(rf"\b{re.escape(TRIGGER)}\b", re.I) if TRIGGER else None  # Vercel sets VERCEL=1
@@ -101,7 +105,56 @@ def fs_since(col, date, month_only=True):
     today = str(dt.datetime.now(TZ).date())
     docs = [{"id": x["document"]["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in x["document"].get("fields", {}).items()}}
             for x in (rows if isinstance(rows, list) else []) if "document" in x]
-    return [x for x in docs if (not month_only or str(x.get("date", ""))[:7] == date[:7]) and str(x.get("date", "")) <= today]
+    docs = [x for x in docs if (not month_only or str(x.get("date", ""))[:7] == date[:7]) and str(x.get("date", "")) <= today]
+    curs = acc_currencies() if docs else {}
+    for x in docs:  # entries on foreign-currency accounts: totals are in BASE
+        c = curs.get(x.get("accountId"), BASE)
+        if c != BASE: x["native"], x["cur"], x["amount"] = x.get("amount"), c, float(x.get("amount") or 0) * (per_unit(c) or 1)
+    return docs
+
+
+_rates = {}
+
+
+def per_unit(code):
+    """Value of 1 `code` in BASE (live, cached 1h); None if unknown."""
+    c = str(code or BASE).upper()
+    if c == BASE: return 1.0
+    if not _rates or time.time() - _rates.get("at", 0) > 3600:
+        try:
+            fx = http("GET", f"https://open.er-api.com/v6/latest/{BASE}", timeout=6)["rates"]
+            cg = http("GET", "https://api.coingecko.com/api/v3/simple/price?ids=" + ",".join(CRYPTO.values()) + f"&vs_currencies={BASE.lower()}", timeout=6)
+            _rates.update(fx=fx, crypto={k: v.get(BASE.lower()) for k, v in cg.items()}, at=time.time())
+        except Exception as e:
+            print("rates failed:", repr(e), flush=True)
+            if not _rates: return None
+    v = _rates.get("crypto", {}).get(CRYPTO[c]) if c in CRYPTO else (1 / _rates["fx"][c] if _rates.get("fx", {}).get(c) else None)
+    return v
+
+
+def convert(amount, frm, to):
+    a, b = per_unit(frm), per_unit(to)
+    return amount * a / b if a and b else None
+
+
+def known(c): return c == BASE or c in CRYPTO or per_unit(c) is not None
+
+
+def cur(a): return str((a or {}).get("currency") or BASE).upper()
+
+
+def money(n, code=BASE):
+    code, n = str(code or BASE).upper(), float(n or 0)
+    s = SYMBOLS.get(code, code)
+    return f"{s} {n:,.{0 if abs(n) >= 100 or n == int(n) else 2}f}" if code not in CRYPTO else f"{n:,.8f}".rstrip("0").rstrip(".") + f" {code}"
+
+
+_accs = [0.0, []]
+
+
+def acc_currencies():
+    if time.time() - _accs[0] > 20: _accs[:] = [time.time(), fs_list("accounts")]
+    return {a["id"]: cur(a) for a in _accs[1]}
 
 
 def budget_note(cat):
@@ -143,7 +196,7 @@ return {{"kind":"set_balances","balances":[{{"account":exact account name from t
 Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
 {{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
 Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","name":short merchant/description,"amount":number,
-"date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
+"currency":ISO code of the amount if it is clearly not {base} (USD, JPY, USDT…) else "","date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
@@ -153,7 +206,7 @@ kind "ignore" only if it has nothing to do with money; for a voice note, kind "i
 
 def ai_extract(text, media, mime, accounts, people=()):
     parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
-                                    cats=CATS, icats=INCOME_CATS, text=text or "(none)")}]
+                                    cats=CATS, icats=INCOME_CATS, base=BASE, text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     return gemini_json(parts, 0)
 
@@ -227,13 +280,16 @@ def record_transfer(sender, msg_id, tx, accounts):
     if not 0 < amt <= MAX_AMOUNT: return "🤔 How much? e.g. *jin 5000 HBL to JazzCash*."
     doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]
     now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
-    f = {"from": a["id"], "to": b["id"], "amount": amt, "note": ("WhatsApp " + str(tx.get("note") or "")).strip()[:200], "date": str(dt.datetime.now(TZ).date()), "createdAt": now}
+    got = amt if cur(a) == cur(b) else to_amount(tx.get("received")) or convert(amt, cur(a), cur(b))
+    if not got: return f"💱 I couldn't get the {cur(a)}→{cur(b)} rate. Add what arrived: *jin 100 USDT Binance to HBL, received 28000*."
+    f = {"from": a["id"], "to": b["id"], "amount": amt, "received": got, "note": ("WhatsApp " + str(tx.get("note") or "")).strip()[:200], "date": str(dt.datetime.now(TZ).date()), "createdAt": now}
     if not commit_once([{"update": {"name": f"{DOCS}/ak_vault_transfers/{doc_id}", "fields": {k: enc(v) for k, v in f.items()}}, "currentDocument": {"exists": False}},
-                        balance_write(a["id"], -amt), balance_write(b["id"], amt)]): return None
+                        balance_write(a["id"], -amt), balance_write(b["id"], got)]): return None
     remember(sender, "transfers", doc_id)
-    a["balance"], b["balance"] = float(a.get("balance") or 0) - amt, float(b.get("balance") or 0) + amt
-    return (f"↔️ *Transfer saved* · {CURRENCY} {amt:,.0f}\n{a.get('name')} → {b.get('name')}\n"
-            f"💰 {a.get('name')}: {CURRENCY} {a['balance']:,.0f} · {b.get('name')}: {CURRENCY} {b['balance']:,.0f}\n_Reply *undo* to remove._")
+    a["balance"], b["balance"] = float(a.get("balance") or 0) - amt, float(b.get("balance") or 0) + got
+    fx = f" → {money(got, cur(b))}" if cur(a) != cur(b) else ""
+    return (f"↔️ *Transfer saved* · {money(amt, cur(a))}{fx}\n{a.get('name')} → {b.get('name')}\n"
+            f"💰 {a.get('name')}: {money(a['balance'], cur(a))} · {b.get('name')}: {money(b['balance'], cur(b))}\n_Reply *undo* to remove._")
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
@@ -246,6 +302,12 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     acc = pick_account(accounts, tx.get("account", ""), text)
     if not acc:
         return "🏦 Which account? Add it to the message (" + ", ".join(a.get("name", "") for a in accounts) + ") or set DEFAULT_ACCOUNT."
+    fx = ""
+    paid_in = str(tx.get("currency") or cur(acc)).upper()
+    if paid_in != cur(acc) and known(paid_in):  # "$20 Netflix HBL": book the rupee equivalent on HBL
+        conv = convert(amt, paid_in, cur(acc))
+        if not conv: return f"💱 I couldn't get the {paid_in} rate right now. Send the amount in {cur(acc)}."
+        fx, amt = f" ({money(amt, paid_in)})", round(conv, 8 if cur(acc) in CRYPTO else 2)
     t = dt.datetime.now(TZ).date()
     try:
         d0 = dt.date.fromisoformat(str(tx.get("date"))[:10])
@@ -281,8 +343,8 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     if sign < 0:
         try: warn += budget_note(cat)
         except Exception as e: print("budget check failed:", repr(e), flush=True)
-    return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {CURRENCY} {amt:,.0f}\n"
-            f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {CURRENCY} {new_bal:,.0f}{warn}\n_Reply *undo* to remove._")
+    return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {money(amt, cur(acc))}{fx}\n"
+            f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {money(new_bal, cur(acc))}{warn}\n_Reply *undo* to remove._")
 
 
 def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
@@ -366,7 +428,7 @@ def apply_balances(sender, pairs):
     writes = [{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"balance": enc(n)}}, "updateMask": {"fieldPaths": ["balance"]}} for a, n in pairs]
     fs_commit(writes)
     remember(sender, "balances", json.dumps({a["id"]: float(a.get("balance") or 0) - n for a, n in pairs}))  # undo = add these back
-    lines = "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f} → *{CURRENCY} {n:,.0f}*" for a, n in pairs)
+    lines = "\n".join(f"• {a.get('name')}: {money(a.get('balance'), cur(a))} → *{money(n, cur(a))}*" for a, n in pairs)
     return f"🏦 *Balances updated*\n{lines}\n_Reply *jin undo* to put them back._"
 
 
@@ -379,8 +441,10 @@ def command(sender, cmd):
                 "Or just ask: *jin how much did I spend on food this week?* · *jin open a NayaPay account* · *jin remember Ammi's loan is interest free*")
     if cmd == "balance":
         accs = fs_list("accounts")
-        return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
-               f"\n*Total: {CURRENCY} {sum(float(a.get('balance') or 0) for a in accs):,.0f}*"
+        val = lambda a: float(a.get("balance") or 0) * (per_unit(cur(a)) or 0)
+        row = lambda a: f"• {a.get('name')}: {money(a.get('balance'), cur(a))}" + (f" ≈ {money(val(a))}" if cur(a) != BASE else "")
+        return "🏦 *Balances*\n" + "\n".join(row(a) for a in accs) + f"\n*Total: {money(sum(val(a) for a in accs))}*" + \
+               ("\n_Live rates; foreign accounts without a rate are left out._" if any(cur(a) != BASE and not per_unit(cur(a)) for a in accs) else "")
     if cmd == "month":
         m = dt.datetime.now(TZ).strftime("%Y-%m")
         ex = fs_since("expenses", m + "-01")
@@ -416,19 +480,19 @@ def command(sender, cmd):
             fs_commit([balance_write(k, v) for k, v in json.loads(doc_id).items() if v] + [forget])
             return "↩️ Balances put back to what they were."
         try:  # reverse what the doc says NOW (it may have been edited or deleted in the app)
-            cur = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
+            live = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
         except urllib.error.HTTPError as e:
             if e.code == 404: fs_commit([forget]); return "Already removed in the app."
             raise
-        f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
-        writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}, forget]
+        f = {k: dec(v) for k, v in live.get("fields", {}).items()}
+        writes = [{"delete": live["name"], "currentDocument": {"updateTime": live["updateTime"]}}, forget]
         a = float(f.get("amount") or 0)
         back = {"expenses": a, "credits": -a, "debts": (lambda p: p if f.get("type") == "owes_me" else -p)(float(f.get("principal") or a)), "debtpayments": -float(f.get("accountDelta") or 0), "accounts": 0, "transfers": 0}[col]
         if col == "debtpayments" and f.get("debtId"):  # put the amount back on the debt and reopen it
             writes.append({"transform": {"document": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fieldTransforms": [{"fieldPath": "amount", "increment": {"doubleValue": a}}]}})
             writes.append({"update": {"name": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fields": {"settled": enc(False)}}, "updateMask": {"fieldPaths": ["settled"]}})
         if col == "transfers":
-            writes += [balance_write(f["from"], a), balance_write(f["to"], -a)]
+            writes += [balance_write(f["from"], a), balance_write(f["to"], -float(f.get("received") or a))]
         if f.get("accountId") and back:
             writes.append(balance_write(f["accountId"], back))
         fs_commit(writes)
@@ -440,10 +504,14 @@ def command(sender, cmd):
 ASK = """You are the WhatsApp assistant inside AK Vault, the user's personal finance app. Today is {today}. Currency: {cur}.
 Answer from the DATA only; never invent numbers. Be short and friendly (WhatsApp, *bold* allowed, under 900 chars); match the user's language (English/Urdu/Roman Urdu).
 You can change things by adding actions. Allowed actions:
-{{"type":"create_account","name":str,"account_type":"bank"|"wallet"|"cash"|"saving"|"credit","balance":number}}
+{{"type":"create_account","name":str,"account_type":"bank"|"wallet"|"cash"|"saving"|"credit","currency":ISO code or coin ticker,"balance":number in that currency}}
+{{"type":"set_currency","account":exact name,"currency":ISO code or coin ticker,"balance":number in that currency (optional)}}
 {{"type":"rename_account","account":exact current name,"name":new name}}
 {{"type":"set_balance","account":exact name,"balance":number}}
 {{"type":"remember","note":fact the user wants you to keep}}  {{"type":"forget","note":exact note to drop}}
+Currencies: accounts can hold any currency or coin (yen = JPY, dollars = USD, dirham = AED, riyal = SAR, USDT/BTC/ETH on Binance). Keep the user's units:
+"40,000 yen at home" = cash account currency JPY balance 40000 (NOT Rs 40000). If an existing account was opened in the wrong currency, use set_currency.
+Show foreign balances in their own currency plus ≈ value in {cur} (value_in_base). Totals use value_in_base.
 Bank/wallet names: NayaPay, SadaPay, JazzCash, Easypaisa, Raast = wallet; HBL, Meezan, UBL, MCB, Alfalah, Allied = bank.
 Only add an action when the user clearly asks for it. To delete an account or anything else not listed, say to do it in the app.
 New expenses/income are recorded elsewhere: if they describe one, tell them to send it like *jin 1500 petrol HBL*.
@@ -491,19 +559,20 @@ def gemini_json(parts, temp=0.2):
 def vault_data(accounts, debts):
     since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=1)).replace(day=1)  # this + last month
     names = {a["id"]: a.get("name") for a in accounts}
-    row = lambda e, k: {"date": e.get("date"), "what": e.get("name") or e.get("source"), "amount": float(e.get("amount") or 0),
+    row = lambda e, k: {"date": e.get("date"), "what": e.get("name") or e.get("source"), "amount_in_base": float(e.get("amount") or 0), **({"native": f"{e['native']} {e['cur']}"} if e.get("cur") else {}),
                         "category": e.get("category"), "account": names.get(e.get("accountId"), ""), "kind": k}
     tx = sorted([row(e, "expense") for e in fs_since("expenses", str(since), False)] + [row(c, "income") for c in fs_since("credits", str(since), False)],
                 key=lambda r: str(r["date"]), reverse=True)[:400]  # ponytail: 2 months, 400 rows; add a date-range query when older statements are asked for
     bills, _ = due_rows(30)
-    return json.dumps({"accounts": [{"name": a.get("name"), "type": a.get("type"), "balance": float(a.get("balance") or 0)} for a in accounts],
+    return json.dumps({"base_currency": BASE, "accounts": [{"name": a.get("name"), "type": a.get("type"), "currency": cur(a), "balance": float(a.get("balance") or 0),
+                                     "value_in_base": round(float(a.get("balance") or 0) * (per_unit(cur(a)) or 0), 2)} for a in accounts],
                        "open_debts": [{"person": x.get("person"), "amount": float(x.get("amount") or 0), "due": x.get("dueDate") or "",
                                        "direction": "owes the user" if x.get("type") == "owes_me" else "user owes"} for x in debts],
                        "budgets": [{"category": b.get("category"), "limit": b.get("limit")} for b in fs_list("budgets")],
                        "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
 
 
-ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam)\b", re.I)
+ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in)\b", re.I)
 
 
 def do_actions(sender, acts, accounts):
@@ -513,12 +582,20 @@ def do_actions(sender, acts, accounts):
         if t == "create_account" and name:
             if name.lower() in by: done.append(f"ℹ️ {name} already exists"); continue
             kind = x.get("account_type") if x.get("account_type") in ("bank", "wallet", "cash", "saving", "credit") else "bank"
+            c = str(x.get("currency") or BASE).upper()
+            if not known(c): c = BASE
             doc_id = "wa_" + hashlib.sha1(f"{sender}{name.lower()}{time.time()}".encode()).hexdigest()[:16]
             fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{doc_id}", "fields": {k: enc(v) for k, v in {
-                "name": name, "type": kind, "balance": to_amount(x.get("balance")), "color": "#14b8a6", "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}.items()}},
+                "name": name, "type": kind, "currency": c, "balance": to_amount(x.get("balance")), "color": "#14b8a6", "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}.items()}},
                 "currentDocument": {"exists": False}}])
-            remember(sender, "accounts", doc_id); by[name.lower()] = {"id": doc_id, "name": name}
-            done.append(f"✅ Opened *{name}* ({kind}) · {CURRENCY} {to_amount(x.get('balance')):,.0f}")
+            remember(sender, "accounts", doc_id); by[name.lower()] = {"id": doc_id, "name": name, "currency": c}
+            v = per_unit(c) if c != BASE else None
+            done.append(f"✅ Opened *{name}* ({kind}) · {money(to_amount(x.get('balance')), c)}" + (f" ≈ {money(to_amount(x.get('balance')) * v)}" if v else ""))
+        elif t == "set_currency" and str(x.get("account", "")).lower() in by and known(str(x.get("currency", "")).upper()):
+            a, c = by[str(x["account"]).lower()], str(x["currency"]).upper()
+            f = {"currency": enc(c), **({"balance": enc(to_amount(x["balance"]))} if x.get("balance") not in (None, "") else {})}
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": f}, "updateMask": {"fieldPaths": list(f)}}])
+            done.append(f"💱 *{a.get('name')}* now in {c}" + (f" · {money(to_amount(x['balance']), c)}" if "balance" in f else ""))
         elif t == "rename_account" and name and str(x.get("account", "")).lower() in by:
             a = by[str(x["account"]).lower()]
             fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"name": enc(name)}}, "updateMask": {"fieldPaths": ["name"]}}])

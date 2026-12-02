@@ -73,10 +73,10 @@ export async function saveSplit(base, parts) {
   await b.commit()
 }
 
-export async function transfer(from, to, amount, note, date) {
+export async function transfer(from, to, amount, note, date, received = amount) { // received differs when the two accounts use different currencies
   const b = writeBatch(db)
-  bal(b, from, -num(amount)); bal(b, to, num(amount))
-  b.set(ref('transfers'), { from, to, amount: num(amount), note: note || '', date: date || today(), createdAt: now() })
+  bal(b, from, -num(amount)); bal(b, to, num(received))
+  b.set(ref('transfers'), { from, to, amount: num(amount), received: num(received), note: note || '', date: date || today(), createdAt: now() })
   await b.commit()
 }
 
@@ -84,7 +84,7 @@ export async function deleteTransfer(t) {
   await runTransaction(db, async tx => {
     const cur = (await tx.get(ref('transfers', t.id))).data()
     if (!cur) return
-    bal(tx, cur.from, num(cur.amount)); bal(tx, cur.to, -num(cur.amount)); tx.delete(ref('transfers', t.id))
+    bal(tx, cur.from, num(cur.amount)); bal(tx, cur.to, -num(cur.received ?? cur.amount)); tx.delete(ref('transfers', t.id))
   })
 }
 
@@ -219,4 +219,25 @@ export async function restoreAll(json, current = {}) {
     ...COLLECTIONS.flatMap(c => (data[c] || []).filter(d => d.id).map(({ id, ...rest }) => b => b.set(ref(c, id), rest)))]
   for (let i = 0; i < ops.length; i += 450) { const b = writeBatch(db); ops.slice(i, i + 450).forEach(f => f(b)); await b.commit() }
   return ops.length
+}
+
+// Live exchange rates + crypto prices, cached for an hour (works offline with the last copy).
+export function useRates(base, cryptoIds) {
+  const key = `ak_rates_${base}`, ids = [...new Set(cryptoIds)].sort().join(',')
+  const [rates, setRates] = useState(() => { try { return JSON.parse(localStorage.getItem(key)) } catch { return null } })
+  useEffect(() => {
+    if (rates && rates.ids === ids && Date.now() - rates.at < 36e5) return
+    let live = true
+    Promise.all([
+      fetch(`https://open.er-api.com/v6/latest/${base}`).then(r => r.json()).then(j => j.rates).catch(() => rates?.fx),
+      ids ? fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=${base.toLowerCase()}`).then(r => r.json())
+        .then(j => Object.fromEntries(Object.entries(j).map(([k, v]) => [k, v[base.toLowerCase()]]))).catch(() => rates?.crypto) : {},
+    ]).then(([fx, crypto]) => {
+      if (!live || !fx) return
+      const r = { fx, crypto: crypto || {}, ids, at: Date.now() }
+      setRates(r); try { localStorage.setItem(key, JSON.stringify(r)) } catch { }
+    })
+    return () => { live = false }
+  }, [base, ids]) // eslint-disable-line
+  return rates
 }
