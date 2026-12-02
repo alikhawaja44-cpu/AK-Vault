@@ -36,6 +36,12 @@ Only numbers in `ALLOWED_NUMBERS` can write. Webhook retries can't double-book (
 
 Test locally: `python3 test_bot.py`.
 
+## Ask it anything
+Any `jin` message that isn't a new entry goes to the assistant (needs `GEMINI_API_KEY`). It answers from your live vault data (accounts, debts, budgets, bills, last 2 months of entries) and can:
+open an account (`jin open a NayaPay account with 2000`), rename one, set a balance, and remember things you teach it (`jin remember my salary comes on the 1st`).
+It keeps your last 6 exchanges so follow-ups work ("and yesterday?"). Memory lives in `ak_vault_botstate/chat_<number>`. `jin undo` removes a just-opened account.
+Without AI it still understands plain questions like "how much do I owe", "aaj kitna kharcha", "statement".
+
 ## Nightly report
 Every night at 9 pm (PKT) Vercel Cron calls `/cron` and the bot WhatsApps you today's spending, the month total and anything due tomorrow.
 Optional env: `REPORT_TO` (number to send it to; default = your first 92… number in `ALLOWED_NUMBERS`; set it if yours is a LID), `CRON_SECRET`.

@@ -220,4 +220,24 @@ assert [x["id"] for x in REAL_FS_SINCE("expenses", m0)] == ["ok"]
 bot.http = _http
 bot.reply = lambda *a: (_ for _ in ()).throw(OSError("wa down"))
 bot.say("1", "hi")  # must not raise
+# --- smart assistant ---
+bot.reply = lambda n, m: calls.append(("POST", "/message/vault/text", {"number": n, "text": m}))
+assert bot.guess_command("how much do I owe?") == "debts" and bot.guess_command("aaj kitna kharcha hua") == "today"
+assert bot.guess_command("1500 petrol HBL") is None and bot.guess_command("what is my balance") == "balance"
+bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "ask"}; asked = []
+bot.fs_list = lambda c: [{"id": "a1", "name": "HBL", "balance": 100}] if c == "accounts" else []
+bot.fs_since = lambda *a, **k: []
+bot.gemini_json = lambda p: asked.append(p) or {"reply": "Done!", "actions": [{"type": "create_account", "name": "NayaPay", "account_type": "wallet", "balance": "2,000"},
+                                                                          {"type": "create_account", "name": "hbl"}, {"type": "remember", "note": "salary on 1st"}, {"type": "delete_everything"}]}
+calls.clear(); bot.handle({**msg, "data": {**msg["data"], "id": "AI1", "text": "jin open a new account, Nayapay bank"}})
+newacc = [b for m, u, b in calls if isinstance(b, dict) and "ak_vault_accounts/wa_" in json.dumps(b)]
+assert newacc and newacc[0]["writes"][0]["update"]["fields"]["balance"] == {"doubleValue": 2000.0}, calls
+out = [b for m, u, b in calls if u == "/message/vault/text"][-1]["text"]
+assert "Opened *NayaPay*" in out and "already exists" in out, out
+assert any("salary on 1st" in json.dumps(b) for m, u, b in calls if isinstance(b, dict)), "note saved"
+assert "DATA:" in asked[0] and "HBL" in asked[0]
+bot.gemini_json = lambda p: (_ for _ in ()).throw(TimeoutError()); calls.clear()
+bot.handle({**msg, "data": {**msg["data"], "id": "AI2", "text": "jin how much do I owe"}})
+assert "debts" in [b for m, u, b in calls if u == "/message/vault/text"][-1]["text"].lower()
+bot.GEMINI_KEY = ""
 print("all checks passed")
