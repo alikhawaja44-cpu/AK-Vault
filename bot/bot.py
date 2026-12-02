@@ -93,7 +93,7 @@ def fs_list(col):
         if not tok: return docs
 
 
-def fs_since(col, date):
+def fs_since(col, date, month_only=True):
     """Docs dated from 'YYYY-MM-01' to today, same month (single-field range: no composite index needed; future-dated rows skipped)."""
     q = {"structuredQuery": {"from": [{"collectionId": f"ak_vault_{col}"}],
                              "where": {"fieldFilter": {"field": {"fieldPath": "date"}, "op": "GREATER_THAN_OR_EQUAL", "value": {"stringValue": date}}}}}
@@ -101,7 +101,7 @@ def fs_since(col, date):
     today = str(dt.datetime.now(TZ).date())
     docs = [{"id": x["document"]["name"].rsplit("/", 1)[1], **{k: dec(v) for k, v in x["document"].get("fields", {}).items()}}
             for x in (rows if isinstance(rows, list) else []) if "document" in x]
-    return [x for x in docs if str(x.get("date", ""))[:7] == date[:7] and str(x.get("date", "")) <= today]
+    return [x for x in docs if (not month_only or str(x.get("date", ""))[:7] == date[:7]) and str(x.get("date", "")) <= today]
 
 
 def budget_note(cat):
@@ -140,12 +140,13 @@ Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Incom
 People with open debts: {people}.
 If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000, Meezan 40k", "jazzcash has 3000 now"),
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
-Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ignore","name":short merchant/description,"amount":number,
+Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ask"|"ignore","name":short merchant/description,"amount":number,
 "date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
-kind "ignore" if it is not a transaction; for a voice note, kind "ignore" unless the speaker says the word "jin"; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
+kind "ask" if it is a question, a request (open/rename an account, remember something, a report or statement) or chat rather than a new transaction;
+kind "ignore" only if it has nothing to do with money; for a voice note, kind "ignore" unless the speaker says the word "jin"; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
 
 
 def ai_extract(text, media, mime, accounts, people=()):
@@ -338,7 +339,8 @@ def command(sender, cmd):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
-                "Commands: *jin balance* · *jin today* · *jin month* · *jin bills* · *jin undo*")
+                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin bills* · *jin undo*\n"
+                "Or just ask: *jin how much did I spend on food this week?* · *jin open a NayaPay account* · *jin remember Ammi's loan is interest free*")
     if cmd == "balance":
         accs = fs_list("accounts")
         return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
@@ -352,6 +354,13 @@ def command(sender, cmd):
         spent = sum(by.values())
         lines = "\n".join(f"• {c}: {CURRENCY} {v:,.0f}" for c, v in sorted(by.items(), key=lambda x: -x[1]))
         return f"📊 *{m}*\nIncome: {CURRENCY} {inc:,.0f}\nSpent: {CURRENCY} {spent:,.0f}\nNet: {CURRENCY} {inc - spent:,.0f}\n{lines}"
+    if cmd in ("debts", "owe"):
+        ds = [x for x in fs_list("debts") if not x.get("settled") and float(x.get("amount") or 0) > 0]
+        if not ds: return "🤝 No open debts."
+        mine = sum(float(x.get("amount") or 0) for x in ds if x.get("type") == "owes_me")
+        lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
+        return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
+    if cmd == "statement": cmd = "month"
     if cmd == "bills":
         rows, now = due_rows(7)
         if not rows: return "✅ Nothing due in the next 7 days."
@@ -378,7 +387,7 @@ def command(sender, cmd):
         f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
         writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}, forget]
         a = float(f.get("amount") or 0)
-        back = {"expenses": a, "credits": -a, "debts": a if f.get("type") == "owes_me" else -a, "debtpayments": -float(f.get("accountDelta") or 0)}[col]
+        back = {"expenses": a, "credits": -a, "debts": a if f.get("type") == "owes_me" else -a, "debtpayments": -float(f.get("accountDelta") or 0), "accounts": 0}[col]
         if col == "debtpayments" and f.get("debtId"):  # put the amount back on the debt and reopen it
             writes.append({"transform": {"document": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fieldTransforms": [{"fieldPath": "amount", "increment": {"doubleValue": a}}]}})
             writes.append({"update": {"name": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fields": {"settled": enc(False)}}, "updateMask": {"fieldPaths": ["settled"]}})
@@ -387,6 +396,110 @@ def command(sender, cmd):
         fs_commit(writes)
         return "↩️ Removed the last entry and restored the balance."
     return None
+
+
+# ---------- assistant: questions, account changes, memory ----------
+ASK = """You are the WhatsApp assistant inside AK Vault, the user's personal finance app. Today is {today}. Currency: {cur}.
+Answer from the DATA only; never invent numbers. Be short and friendly (WhatsApp, *bold* allowed, under 900 chars); match the user's language (English/Urdu/Roman Urdu).
+You can change things by adding actions. Allowed actions:
+{{"type":"create_account","name":str,"account_type":"bank"|"wallet"|"cash"|"saving"|"credit","balance":number}}
+{{"type":"rename_account","account":exact current name,"name":new name}}
+{{"type":"set_balance","account":exact name,"balance":number}}
+{{"type":"remember","note":fact the user wants you to keep}}  {{"type":"forget","note":exact note to drop}}
+Bank/wallet names: NayaPay, SadaPay, JazzCash, Easypaisa, Raast = wallet; HBL, Meezan, UBL, MCB, Alfalah, Allied = bank.
+Only add an action when the user clearly asks for it. To delete an account or anything else not listed, say to do it in the app.
+New expenses/income are recorded elsewhere: if they describe one, tell them to send it like *jin 1500 petrol HBL*.
+Return ONLY JSON: {{"reply":str,"actions":[...]}}
+NOTES the user taught you: {notes}
+DATA: {data}
+RECENT CHAT: {hist}
+USER: {text}"""
+
+
+def chat_state(sender):
+    try:
+        f = http("GET", f"{FS}/ak_vault_botstate/chat_{sender}?key={FB_KEY}", headers=auth()).get("fields", {})
+        return json.loads(dec(f.get("h", {"stringValue": "[]"}))), json.loads(dec(f.get("notes", {"stringValue": "[]"})))
+    except Exception:
+        return [], []
+
+
+def gemini_json(prompt):
+    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+    err, t0 = None, time.monotonic()
+    for m in MODELS:
+        if err and time.monotonic() - t0 > 20: break
+        try:
+            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=20)
+            return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
+        except Exception as e:
+            err = e
+    raise err
+
+
+def vault_data(accounts, debts):
+    since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=1)).replace(day=1)  # this + last month
+    names = {a["id"]: a.get("name") for a in accounts}
+    row = lambda e, k: {"date": e.get("date"), "what": e.get("name") or e.get("source"), "amount": float(e.get("amount") or 0),
+                        "category": e.get("category"), "account": names.get(e.get("accountId"), ""), "kind": k}
+    tx = sorted([row(e, "expense") for e in fs_since("expenses", str(since), False)] + [row(c, "income") for c in fs_since("credits", str(since), False)],
+                key=lambda r: str(r["date"]), reverse=True)[:400]  # ponytail: 2 months, 400 rows; add a date-range query when older statements are asked for
+    bills, _ = due_rows(30)
+    return json.dumps({"accounts": [{"name": a.get("name"), "type": a.get("type"), "balance": float(a.get("balance") or 0)} for a in accounts],
+                       "open_debts": [{"person": x.get("person"), "amount": float(x.get("amount") or 0), "due": x.get("dueDate") or "",
+                                       "direction": "owes the user" if x.get("type") == "owes_me" else "user owes"} for x in debts],
+                       "budgets": [{"category": b.get("category"), "limit": b.get("limit")} for b in fs_list("budgets")],
+                       "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
+
+
+def do_actions(sender, acts, accounts):
+    by, done, notes_add, notes_drop = {str(a.get("name", "")).lower(): a for a in accounts}, [], [], []
+    for x in acts if isinstance(acts, list) else []:
+        t, name = x.get("type"), str(x.get("name") or "").strip()[:40]
+        if t == "create_account" and name:
+            if name.lower() in by: done.append(f"ℹ️ {name} already exists"); continue
+            kind = x.get("account_type") if x.get("account_type") in ("bank", "wallet", "cash", "saving", "credit") else "bank"
+            doc_id = "wa_" + hashlib.sha1(f"{sender}{name.lower()}{time.time()}".encode()).hexdigest()[:16]
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{doc_id}", "fields": {k: enc(v) for k, v in {
+                "name": name, "type": kind, "balance": to_amount(x.get("balance")), "color": "#14b8a6", "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}.items()}},
+                "currentDocument": {"exists": False}}])
+            remember(sender, "accounts", doc_id); by[name.lower()] = {"id": doc_id, "name": name}
+            done.append(f"✅ Opened *{name}* ({kind}) · {CURRENCY} {to_amount(x.get('balance')):,.0f}")
+        elif t == "rename_account" and name and str(x.get("account", "")).lower() in by:
+            a = by[str(x["account"]).lower()]
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"name": enc(name)}}, "updateMask": {"fieldPaths": ["name"]}}])
+            done.append(f"✏️ Renamed {a.get('name')} → *{name}*")
+        elif t == "set_balance" and str(x.get("account", "")).lower() in by and x.get("balance") not in (None, ""):
+            done.append(apply_balances(sender, [(by[str(x["account"]).lower()], to_amount(x.get("balance")))]))
+        elif t == "remember" and x.get("note"): notes_add.append(str(x["note"])[:200])
+        elif t == "forget" and x.get("note"): notes_drop.append(str(x["note"]))
+    return done, notes_add, notes_drop
+
+
+def assistant(sender, text, accounts, debts):
+    hist, notes = chat_state(sender)
+    out = gemini_json(ASK.format(today=dt.datetime.now(TZ).strftime("%A %Y-%m-%d"), cur=CURRENCY, notes=notes or "none",
+                                 data=vault_data(accounts, debts), hist=json.dumps(hist[-8:]), text=text))
+    done, add, drop = do_actions(sender, out.get("actions"), accounts)
+    notes = [n for n in notes if n not in drop] + add
+    msg = "\n".join([str(out.get("reply") or "").strip()] + done).strip() or "🤔 Not sure. Try *jin help*."
+    hist = (hist + [["user", text[:300]], ["bot", msg[:300]]])[-12:]
+    try:
+        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {"h": enc(json.dumps(hist)), "notes": enc(json.dumps(notes[-30:]))}}}])
+    except Exception as e:
+        print("chat save failed:", repr(e), flush=True)
+    return msg
+
+
+GUESS = (("debts", ("owe", "udhaar", "udhar", "debt", "lena", "dena")), ("today", ("today", "aaj")), ("balance", ("balance", "how much money", "kitne paise")),
+         ("month", ("statement", "month", "mahina", "this month")), ("bills", ("bill", "due")), ("help", ("help", "what can you")))
+
+
+def guess_command(text):
+    """No-AI fallback: map a plain question to a command."""
+    low = text.lower()
+    if re.search(r"\d", low) and not re.search(r"\?|what|how|kitn", low): return None  # looks like an entry, not a question
+    return next((c for c, ks in GUESS if any(k in low for k in ks)), None)
 
 
 def reply(number, text):
@@ -455,7 +568,14 @@ def handle(ev):
                     print("ai failed:", repr(e), flush=True)
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
             items = [x for x in items if isinstance(x, dict)]
-            if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
+            if text and not media and items and all(x.get("kind") in ("ask", "ignore") for x in items):
+                try: return say(to, assistant(sender, text, accounts, debts))
+                except Exception as e:
+                    print("assistant failed:", repr(e), flush=True)
+                    return say(to, command(sender, guess_command(text) or "help"))
+            if not items:  # AI off or failed: plain-text fallback.
+                g = guess_command(text) if not media else None
+                if g: return say(to, command(sender, g))
                 if not media and len(parse_balances(text, accounts)) >= 2:
                     return say(to, apply_balances(sender, parse_balances(text, accounts)))
                 items = [quick_parse(text) or {}]
