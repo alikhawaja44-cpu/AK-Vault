@@ -315,16 +315,22 @@ def reply(number, text):
 
 def handle(ev):
     d = ev.get("data") or {}
-    if ev.get("event") != "messages.upsert" or ev.get("instance") != AKWA_INSTANCE or d.get("fromMe") or d.get("isGroup"):
+    if ev.get("event") != "messages.upsert" or d.get("fromMe") or d.get("isGroup"):
         return
+    if ev.get("instance") != AKWA_INSTANCE:
+        print(f"ignored: instance {ev.get('instance')!r} is not AKWA_INSTANCE {AKWA_INSTANCE!r}", flush=True); return
     with _seen_lock:  # Render cold starts make AK WA retry; answer each message once
         if d.get("id") in _seen: return
         now_ = time.time()
         for k in [k for k, v in _seen.items() if now_ - v > 3600]: del _seen[k]
         if d.get("id"): _seen[d["id"]] = now_
-    sender = d.get("chatPhone") or ""
-    if not ALLOWED or sender not in ALLOWED:
+    # WhatsApp may hide the phone behind a LID ("8965...@lid"); match the phone or any of the sender's IDs.
+    ids = {re.sub(r"\D", "", str(x).split("@")[0].split(":")[0]) for x in (d.get("chatPhone"), d.get("chat"), d.get("sender"), d.get("senderAlt")) if x} - {""}
+    if not ALLOWED or not ids & ALLOWED:
+        print("ignored sender (add one of these to ALLOWED_NUMBERS if it's you):", sorted(ids), flush=True)
         return  # fail closed: only the owner's numbers can touch the vault
+    sender = d.get("chatPhone") or sorted(ids & ALLOWED)[0]
+    to = d.get("chat") or sender  # reply in the same chat; works for hidden @lid chats
     text = (d.get("text") or "").strip()
     try:
         out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None
@@ -332,13 +338,13 @@ def handle(ev):
             media, mime = None, d.get("mimetype") or ""
             if d.get("mediaUrl"):
                 if mime.split(";")[0] not in MEDIA_OK:
-                    return reply(sender, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
+                    return reply(to, "📎 I can read screenshots/photos, PDFs and voice notes. Send one of those, or type it: *1500 petrol HBL*.")
                 u = d["mediaUrl"] if d["mediaUrl"].startswith("http") else AKWA_URL + d["mediaUrl"]
                 req = urllib.request.Request(u, headers={"apikey": AKWA_KEY} if u.startswith(AKWA_URL) else {})  # never leak the key to S3 URLs
                 with urllib.request.urlopen(req, timeout=60) as r:
                     media = r.read(MAX_MEDIA + 1)
                 if len(media) > MAX_MEDIA:
-                    return reply(sender, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
+                    return reply(to, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
             if not media and not text:
                 return
             accounts = fs_list("accounts")
@@ -355,10 +361,10 @@ def handle(ev):
                 items = [quick_parse(text) or {}]
             base = d.get("id") or str(time.time())
             out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts) for i, x in enumerate(items[:10]))))
-        if out: reply(sender, out)
+        if out: reply(to, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
-        try: reply(sender, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
+        try: reply(to, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
         except Exception: pass
 
 
