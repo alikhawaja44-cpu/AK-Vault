@@ -40,6 +40,10 @@ export function Home({ go }) {
   const recent = [...d.expenses.map(x => ({ ...x, _k: 'expenses' })), ...d.credits.map(x => ({ ...x, _k: 'credits' }))].sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || ''))).slice(0, 6)
   const budgets = d.budgets.map(b => ({ ...b, used: sum(d.expenses.filter(e => month(e.date) === m && e.category === b.category)) })).sort((a, b) => b.used / b.limit - a.used / a.limit).slice(0, 3)
 
+  const open_ = d.debts.filter(x => !x.settled && num(x.amount) > 0)
+  const owedToMe = sum(open_.filter(x => x.type === 'owes_me')), iOwe = sum(open_.filter(x => x.type === 'i_owe'))
+  const people = Object.values(open_.reduce((g, x) => { const k = String(x.person || '?').trim().toLowerCase(); const p = (g[k] ||= { name: String(x.person || '?').trim(), net: 0, n: 0, overdue: false }); p.net += (x.type === 'owes_me' ? 1 : -1) * num(x.amount); p.n++; p.overdue ||= !!x.dueDate && x.dueDate < today(); return g }, {}))
+    .filter(p => p.net !== 0).sort((a, b) => Math.abs(b.net) - Math.abs(a.net)) // one line per person: what they owe you minus what you owe them
   if (!d.accounts.length) return <Empty icon="🏦" text="Add your first account (bank, JazzCash, cash…) to start." action="Add account" onAction={() => open(<AccountForm onClose={() => open(null)} />)} />
   return <>
     <div className="card hero">
@@ -55,6 +59,16 @@ export function Home({ go }) {
         ['↔️', 'Transfer', () => open(<TransferForm onClose={() => open(null)} />)], ['🧾', 'Split', () => open(<SplitForm onClose={() => open(null)} />)]].map(([i, l, f]) =>
         <button key={l} className="quick" onClick={f}><span>{i}</span>{l}</button>)}
     </div>
+
+    <div className="grid2" style={{ marginTop: 10 }}>
+      <button className="card" style={{ textAlign: 'left', marginTop: 0 }} onClick={() => go('wealth', 'debts')}><div className="mut">🤝 Owed to me</div><div className="num in" style={{ fontWeight: 800, fontSize: 18 }}>{fmt(owedToMe)}</div></button>
+      <button className="card" style={{ textAlign: 'left', marginTop: 0 }} onClick={() => go('wealth', 'debts')}><div className="mut">💸 I owe</div><div className="num out" style={{ fontWeight: 800, fontSize: 18 }}>{fmt(iOwe)}</div></button>
+    </div>
+    {people.length > 0 && <><h3 className="row between"><span>People</span><button className="chip" onClick={() => go('wealth', 'debts')}>All debts</button></h3>
+      <div className="card">{people.slice(0, 6).map(p => <button key={p.name} className="item" onClick={() => go('wealth', 'debts')}>
+        <div className="ico">{p.net >= 0 ? '📥' : '📤'}</div>
+        <div className="grow"><div className="t">{p.name}</div><div className={`mut ${p.overdue ? 'out' : ''}`}>{p.net >= 0 ? 'Owes you' : 'You owe'}{p.overdue ? ' · overdue' : ''}{p.n > 1 ? ` · ${p.n} records` : ''}</div></div>
+        <div className={`num ${p.net >= 0 ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(Math.abs(p.net))}</div></button>)}</div></>}
 
     <h3>Accounts</h3>
     <div className="card">{d.accounts.map(a => <button key={a.id} className="item" onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>
@@ -236,19 +250,19 @@ export function Plan() {
   </>
 }
 
-export function Wealth() {
-  const { d, fmt, open } = useApp()
-  const [tab, setTab] = useState('accounts')
+export function Wealth({ initial = 'debts' }) {
+  const { d, fmt, open, toast } = useApp()
+  const [tab, setTab] = useState(initial)
   const debts = [...d.debts].sort((a, b) => !!a.settled - !!b.settled || String(a.dueDate || '9').localeCompare(String(b.dueDate || '9')))
   const inv = Object.values(d.investments.reduce((g, i) => { const t = INV_TYPES.find(x => x.v === i.type) || INV_TYPES.at(-1); (g[t.v] ||= { ...t, value: 0 }).value += num(i.value); return g }, {}))
   const colors = ['#14b8a6', '#f59e0b', '#8b5cf6', '#ec4899', '#3b82f6', '#84cc16', '#64748b']
   return <>
-    <h1>Wealth</h1>
+    <h1>Debts & wealth</h1>
     <div className="grid2" style={{ marginTop: 12 }}>
       <div className="card"><div className="mut">Owed to me</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)))}</div></div>
       <div className="card" style={{ marginTop: 0 }}><div className="mut">I owe</div><div className="num out" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled)))}</div></div>
     </div>
-    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'accounts', l: 'Accounts' }, { v: 'debts', l: 'Debts' }, { v: 'investments', l: 'Invest' }, { v: 'zakat', l: 'Zakat' }]} /></div>
+    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'debts', l: 'Debts' }, { v: 'accounts', l: 'Accounts' }, { v: 'investments', l: 'Invest' }, { v: 'zakat', l: 'Zakat' }]} /></div>
     {tab === 'accounts' && <>
       <button className="btn full" style={{ margin: '12px 0' }} onClick={() => open(<AccountForm onClose={() => open(null)} />)}>Add account</button>
       <div className="card">{d.accounts.map(a => <div key={a.id} className="item"><div className="ico">{accIcon(a.type)}</div>
@@ -263,7 +277,8 @@ export function Wealth() {
         <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<DebtForm item={x} onClose={() => open(null)} />)}><div className="t">{x.person}</div>{!x.settled && <div className={`num ${x.type === 'owes_me' ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(x.amount)}</div>}
           <div className={`mut ${overdue ? 'out' : ''}`}>{x.settled ? 'Settled ✓' : `${x.type === 'owes_me' ? 'Owes you' : 'You owe'}${x.dueDate ? ` · due ${dayLabel(x.dueDate)}` : ''}${overdue ? ' · OVERDUE' : ''}`}</div></button>
         {!x.settled && x.type === 'owes_me' && <a className="iconbtn" aria-label={`WhatsApp reminder to ${x.person}`} target="_blank" rel="noreferrer" href={`https://wa.me/${x.phone || ''}?text=${encodeURIComponent(`Assalam o Alaikum ${x.person}, a gentle reminder about the ${fmt(x.amount)} pending${x.dueDate ? ` (due ${x.dueDate})` : ''}. JazakAllah!`)}`}><MessageCircle size={15} /></a>}
-        {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>{x.type === 'owes_me' ? 'Received' : 'Pay'}</button>}</div> })}</div>
+        {!x.settled && <button className="btn sm ghost" onClick={() => open(<PayDebtForm debt={x} onClose={() => open(null)} />)}>{x.type === 'owes_me' ? 'Received' : 'Pay'}</button>}
+        {!x.settled && <button className="iconbtn" aria-label={`Mark ${x.person} settled`} title="Mark settled (no money moved)" onClick={async () => { if (confirm(`Mark ${fmt(x.amount)} with ${x.person} as settled? No account balance changes.`)) { await db.update('debts', x.id, { settled: true, settledAt: new Date().toISOString() }); toast(`✅ Settled with ${x.person}`, 'success') } }}>✓</button>}</div> })}</div>
         : <Empty icon="🤝" text="Track money lent and borrowed, with instalments." />}
     </>}
     {tab === 'investments' && <>

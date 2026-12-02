@@ -69,6 +69,34 @@ assert "looks wrong" in bot.record("x", "M5", {"kind": "expense", "amount": 1e15
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M4", "text": "two"}}); time.sleep(0.3)
 assert not calls
 bot.GEMINI_KEY = ""
+# transfer screenshot to someone I owe -> debt payment, not an expense
+accs = [{"id": "a1", "name": "HBL", "balance": 10000}]
+debts = [{"id": "d1", "_ut": "u1", "person": "Usman Ali", "amount": 8000, "type": "i_owe"}]
+calls.clear()
+out = bot.record("923001234567", "P1", {"kind": "expense", "name": "Transfer", "amount": 3000, "person": "usman", "account": "HBL"}, accs, "", debts)
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
+assert "ak_vault_debtpayments/" in w[0]["update"]["name"] and w[1]["update"]["fields"]["amount"] == {"doubleValue": 5000.0}, w
+assert w[1]["currentDocument"] == {"updateTime": "u1"} and w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": -3000.0}
+assert "Still" in out and "5,000" in out, out
+# paying more than owed settles it and says so
+calls.clear(); out = bot.record("x", "P2", {"kind": "expense", "amount": 9000, "person": "Usman Ali"}, accs, "", debts)
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
+assert w[1]["update"]["fields"]["settled"] == {"booleanValue": True} and "Fully settled" in out and "1,000" in out, out
+# no debt match -> normal expense
+calls.clear(); bot.record("x", "P3", {"kind": "expense", "amount": 500, "person": "Ahmed"}, accs, "", debts)
+assert "ak_vault_expenses/" in next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]["name"]
+# lend creates an owes_me debt and takes money out
+calls.clear(); out = bot.record("x", "P4", {"kind": "lend", "amount": 5000, "person": "Bilal"}, accs, "", [])
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
+assert w[0]["update"]["fields"]["type"] == {"stringValue": "owes_me"} and w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": -5000.0}
+# undo a debt payment: restores debt + balance
+PAY = {"name": "x/ak_vault_debtpayments/p", "updateTime": "t9", "fields": {"amount": {"doubleValue": 3000}, "accountId": {"stringValue": "a1"}, "debtId": {"stringValue": "d1"}, "accountDelta": {"doubleValue": -3000}}}
+bot.last["x"] = ("debtpayments", "p")
+old_http = bot.http; bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: (calls.append((m, u, b)), PAY if m == "GET" else {})[1]
+calls.clear(); assert "Removed" in bot.command("x", "undo")
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
+assert w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0} and w[3]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0}
+bot.http = old_http
 # bills lists due recurring + debts
 bot.fs_list = lambda c: [{"name": "Rent", "amount": 45000, "nextDate": "2000-01-01", "type": "expense"}] if c == "recurring" else [{"person": "Bilal", "amount": 500, "type": "owes_me", "dueDate": "2000-01-02"}]
 out = bot.command("x", "bills")
