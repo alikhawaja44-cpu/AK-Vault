@@ -22,7 +22,9 @@ MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flas
 BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
-SYNC = bool(E("VERCEL"))  # Vercel sets VERCEL=1
+SYNC = bool(E("VERCEL"))
+TRIGGER = E("TRIGGER", "jin").strip()  # only messages containing this word are handled ("" = all)
+TRIGGER_RE = re.compile(rf"\b{re.escape(TRIGGER)}\b", re.I) if TRIGGER else None  # Vercel sets VERCEL=1
 TZ = ZoneInfo(E("BOT_TZ", "Asia/Karachi"))  # not "TZ": Vercel/AWS set TZ=":UTC", which ZoneInfo rejects
 
 DOCS = f"projects/{PROJECT}/databases/(default)/documents"
@@ -103,6 +105,8 @@ def balance_write(acc_id, delta):  # atomic increment, safe against the app writ
 PROMPT = """You turn a personal-finance WhatsApp message (text, payment screenshot, receipt, PDF or voice note) into JSON.
 Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Income categories: {icats}.
 People with open debts: {people}.
+If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000, Meezan 40k", "jazzcash has 3000 now"),
+return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
 Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ignore","name":short merchant/description,"amount":number,
 "date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
@@ -264,11 +268,35 @@ def commit_once(writes):
         raise
 
 
+SET_RE = re.compile(r"^\s*(set|update|bal(ance)?s?)\b[\s:,-]*", re.I)
+
+
+def parse_balances(text, accounts):
+    """'set HBL 150000, Meezan: 40,000 JazzCash 3k' -> [(account, 150000.0), ...] for known account names."""
+    out, rest = [], SET_RE.sub("", text)
+    for a in sorted(accounts, key=lambda a: -len(str(a.get("name", "")))):  # longest names first ("HBL Savings" before "HBL")
+        m = re.search(rf"{re.escape(str(a.get('name', '')))}\s*[:=\-]?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", rest, re.I)
+        if a.get("name") and m:
+            n = float(m.group(1).replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5}.get((m.group(2) or "").lower(), 1)
+            out.append((a, n)); rest = rest[:m.start()] + " " + rest[m.end():]
+    return out
+
+
+def apply_balances(sender, pairs):
+    if not pairs: return None
+    writes = [{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"balance": enc(n)}}, "updateMask": {"fieldPaths": ["balance"]}} for a, n in pairs]
+    fs_commit(writes)
+    remember(sender, "balances", json.dumps({a["id"]: float(a.get("balance") or 0) for a, _ in pairs}))
+    lines = "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f} → *{CURRENCY} {n:,.0f}*" for a, n in pairs)
+    return f"🏦 *Balances updated*\n{lines}\n_Reply *jin undo* to put them back._"
+
+
 def command(sender, cmd):
     if cmd in ("help", "hi", "menu", "start"):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
-                "Commands: *balance* · *month* · *bills* · *undo*")
+                "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
+                "Commands: *jin balance* · *jin month* · *jin bills* · *jin undo*")
     if cmd == "balance":
         accs = fs_list("accounts")
         return "🏦 *Balances*\n" + "\n".join(f"• {a.get('name')}: {CURRENCY} {float(a.get('balance') or 0):,.0f}" for a in accs) + \
@@ -296,6 +324,10 @@ def command(sender, cmd):
         if not st: return "Nothing to undo."
         col, doc_id = st
         forget = {"delete": f"{DOCS}/ak_vault_botstate/{sender}"}
+        if col == "balances":  # restore the balances from before the last "set"
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{k}", "fields": {"balance": enc(v)}}, "updateMask": {"fieldPaths": ["balance"]}}
+                       for k, v in json.loads(doc_id).items()] + [forget])
+            return "↩️ Balances put back to what they were."
         try:  # reverse what the doc says NOW (it may have been edited or deleted in the app)
             cur = http("GET", f"{FS}/ak_vault_{col}/{doc_id}?key={FB_KEY}", headers=auth())
         except urllib.error.HTTPError as e:
@@ -338,8 +370,15 @@ def handle(ev):
     sender = d.get("chatPhone") or sorted(ids & ALLOWED)[0]
     to = d.get("chat") or sender  # reply in the same chat; works for hidden @lid chats
     text = (d.get("text") or "").strip()
+    if TRIGGER_RE:
+        if not TRIGGER_RE.search(text): return  # not for the vault (screenshots need "jin" in the caption)
+        text = TRIGGER_RE.sub("", text, count=1).strip(" :,.-")
     try:
         out = command(sender, text.lower()) if text and not d.get("mediaUrl") else None
+        if out is None and SET_RE.match(text) and not d.get("mediaUrl"):
+            accs = fs_list("accounts")
+            out = apply_balances(sender, parse_balances(text, accs)) or \
+                "🏦 I couldn't match an account. Yours are: " + ", ".join(str(a.get("name")) for a in accs) + "\nExample: *jin set HBL 150000, Meezan 40000*"
         if out is None:
             media, mime = None, d.get("mimetype") or ""
             if d.get("mediaUrl"):
@@ -365,6 +404,13 @@ def handle(ev):
             items = [x for x in items if isinstance(x, dict)]
             if not items:  # AI off or failed: plain-text fallback. An AI "ignore" stays ignored.
                 items = [quick_parse(text) or {}]
+            sb = [x for x in items if x.get("kind") == "set_balances"]
+            if sb:
+                by = {str(a.get("name", "")).lower(): a for a in accounts}
+                pairs = [(by[str(b.get("account", "")).lower()], float(b.get("balance") or 0)) for x in sb for b in x.get("balances") or [] if str(b.get("account", "")).lower() in by]
+                out = apply_balances(sender, pairs) or "🏦 I couldn't match those accounts. Yours are: " + ", ".join(by)
+                if out: reply(to, out)
+                return
             base = d.get("id") or str(time.time())
             out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts) for i, x in enumerate(items[:10]))))
         if out: reply(to, out)
