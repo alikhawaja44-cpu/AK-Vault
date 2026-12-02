@@ -1,10 +1,11 @@
 # AK Vault WhatsApp bot
 
-Message your bot number and the entry lands in AK Vault (balance adjusted, tagged `whatsapp`).
+Start every message with **JIN** (anything else on the number is ignored). The entry lands in AK Vault (balance adjusted, tagged `whatsapp`).
 
 | You send | Result |
 |---|---|
-| `1500 petrol HBL` | Expense, Fuel, from HBL |
+| `jin 1500 petrol HBL` | Expense, Fuel, from HBL |
+| `jin set HBL 150000, Meezan 40k` | Sets account balances (one or many); `jin undo` puts them back |
 | `+80000 salary Meezan` | Income, Salary, into Meezan |
 | Payment screenshot (JazzCash, Easypaisa, bank app) | Gemini reads the amount, merchant, date and account |
 | Receipt PDF or voice note | Same |

@@ -22,6 +22,7 @@ def fake(method, url, body=None, headers=None, raw=False, timeout=60):
 
 
 bot.http = fake
+bot.TRIGGER_RE = None  # older checks below don't use the JIN word
 
 # no-AI parser
 p = bot.quick_parse("1,500 petrol HBL")
@@ -122,4 +123,24 @@ assert sent and sent[-1]["number"] == "89657660428457@lid", sent
 # stranger LID still ignored
 calls.clear(); post({"instance": "vault", "event": "messages.upsert", "data": {"id": "L2", "chat": "111@lid", "sender": "111@lid", "chatPhone": "", "text": "help"}}); time.sleep(0.3)
 assert not calls
+# --- JIN trigger + balances ---
+import re as _re
+bot.TRIGGER_RE = _re.compile(r"\bjin\b", _re.I); bot.ALLOWED = {"923001234567"}
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "J0", "text": "dinner at 8 tonight 500"}}); time.sleep(0.3)
+assert not calls, "message without JIN must be ignored"
+accs = [{"id": "a1", "name": "HBL", "balance": 10000}, {"id": "a3", "name": "HBL Savings", "balance": 1}, {"id": "a2", "name": "JazzCash", "balance": 500}]
+p = bot.parse_balances("set HBL Savings 2 lakh, HBL: 150,000 jazzcash 3k", accs)
+assert sorted((a["id"], n) for a, n in p) == [("a1", 150000.0), ("a2", 3000.0), ("a3", 200000.0)], p
+assert bot.parse_balances("set HBL 5000", accs)[0][1] == 5000.0  # one at a time works too
+bot.fs_list = lambda c: [dict(x) for x in accs] if c == "accounts" else []
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "J1", "text": "JIN set HBL 150000, JazzCash 3000"}}); time.sleep(0.4)
+w = [b for m, u, b in calls if u.endswith(":commit?key=k")][0]["writes"]
+assert {x["update"]["name"].rsplit("/", 1)[1]: x["update"]["fields"]["balance"]["doubleValue"] for x in w} == {"a1": 150000.0, "a2": 3000.0}, w
+txt = [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
+assert "Balances updated" in txt and "1,50,000" not in txt and "150,000" in txt, txt
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "J2", "text": "jin undo"}}); time.sleep(0.4)
+w = [b for m, u, b in calls if u.endswith(":commit?key=k")][0]["writes"]
+assert {x["update"]["name"].rsplit("/", 1)[1]: x["update"]["fields"]["balance"]["doubleValue"] for x in w if "update" in x} == {"a1": 10000.0, "a2": 500.0} and "botstate" in w[-1]["delete"], w
+calls.clear(); post({**msg, "data": {**msg["data"], "id": "J3", "text": "jin 100 tea HBL"}}); time.sleep(0.4)
+assert any("ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls if u.endswith(":commit?key=k")), "jin expense should save"
 print("all checks passed")
