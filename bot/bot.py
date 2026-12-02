@@ -23,7 +23,7 @@ BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase 
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
 SYNC = bool(E("VERCEL"))  # Vercel sets VERCEL=1
-TZ = ZoneInfo(E("TZ", "Asia/Karachi"))
+TZ = ZoneInfo(E("BOT_TZ", "Asia/Karachi"))  # not "TZ": Vercel/AWS set TZ=":UTC", which ZoneInfo rejects
 
 DOCS = f"projects/{PROJECT}/databases/(default)/documents"
 FS = f"https://firestore.googleapis.com/v1/{DOCS}"
