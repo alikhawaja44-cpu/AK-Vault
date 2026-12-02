@@ -131,7 +131,7 @@ export function AccountForm({ item, onClose }) {
   return <SimpleForm title={item ? 'Edit account' : 'Add account'} onClose={onClose}
     initial={item ? { currency: d.base, ...item } : { name: '', balance: '', type: 'bank', color: '#14b8a6', currency: d.base }}
     fields={[{ k: 'name', label: 'Name (e.g. HBL, JazzCash, Binance, Yen cash)', required: true },
-      ...(item && num(item.balance) !== 0 ? [] : [{ k: 'currency', label: 'Currency (yen cash, Binance USDT, BTC…)', options: CUR_OPTS }]), // changing units of money already in it would silently revalue it
+      { k: 'currency', label: item && num(item.balance) ? `Currency — the balance ${num(item.balance).toLocaleString('en-US')} stays the same number, now in this currency` : 'Currency (yen cash, Binance USDT, BTC…)', options: CUR_OPTS },
       ...(item ? [] : [{ k: 'balance', label: 'Opening balance (in that currency)', type: 'number', required: true }]),
       { k: 'type', label: 'Type', options: ACCOUNT_TYPES.map(t => ({ v: t.v, l: `${t.e} ${t.l}` })) }, { k: 'color', label: 'Colour', type: 'color' }]}
     onSubmit={async v => { item ? await db.update('accounts', item.id, { name: v.name, type: v.type, color: v.color, currency: v.currency || d.base }) : await db.add('accounts', { ...v, balance: num(v.balance) }); toast('Account saved', 'success') }}
@@ -144,10 +144,12 @@ export function AccountForm({ item, onClose }) {
 }
 
 export function AdjustForm({ account, onClose }) {
-  const { toast } = useApp()
-  return <SimpleForm title={`Adjust ${account.name}`} onClose={onClose} initial={{ mode: 'in', amount: '' }}
+  const { toast, open, d } = useApp()
+  const c = account.currency || d.base
+  return <><SimpleForm title={`Adjust ${account.name} · ${symbolOf(c)} ${num(account.balance).toLocaleString('en-US', { maximumFractionDigits: 8 })}`} onClose={onClose} initial={{ mode: 'in', amount: '' }}
     fields={[{ k: 'mode', label: 'Action', options: [{ v: 'in', l: 'Deposit (add money)' }, { v: 'out', l: 'Withdraw (take money out)' }, { v: 'set', l: 'Set exact balance (match your bank app)' }] }, { k: 'amount', label: 'Amount (for "set exact": the new balance)', type: 'number', required: true }]}
     onSubmit={async v => { if (v.mode !== 'set' && !(num(v.amount) > 0)) { throw new Error('Enter an amount above 0') } v.mode === 'set' ? await db.setBalance(account.id, v.amount) : await db.adjustBalance(account.id, v.mode === 'in' ? num(v.amount) : -num(v.amount)); toast('Balance updated', 'success') }} />
+    <button type="button" className="btn ghost full sm" style={{ marginTop: 10 }} onClick={() => open(<AccountForm item={account} onClose={() => open(null)} />)}>Edit name, type or currency ({c})</button></>
 }
 
 export function DebtForm({ item, onClose }) {
