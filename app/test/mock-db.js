@@ -24,11 +24,12 @@ const S = {
 }
 const subs = new Set(), emit = () => subs.forEach(f => f())
 export const auth = {}
-export const onAuthStateChanged = (_, cb) => { cb({ email: 'ali@aknubes.com' }); return () => {} }
+export const onAuthStateChanged = (_, cb) => { cb(null); return () => {} } // like the live site today: nobody signed in
 export const signInWithEmailAndPassword = async () => {}, signOut = async () => {}, sendPasswordResetEmail = async () => {}
 export function useCollection(name) {
   const [, t] = useState(0)
   useEffect(() => { const f = () => t(x => x + 1); subs.add(f); return () => subs.delete(f) }, [])
+  if (location.hash === '#locked') return { docs: [], ready: true, error: 'permission-denied' } // simulate locked rules
   return { docs: S[name].map(x => ({ ...x })), ready: true }
 }
 let n = 0

@@ -64,7 +64,7 @@ export function Settings({ lock }) {
     <div className="card">
       <Field label="Display name"><Input value={name} onChange={e => { setName(e.target.value); localStorage.setItem('ak_profile_name', e.target.value) }} /></Field>
       <Field label="Currency"><Select value={currency.code} options={CURRENCIES.map(c => ({ v: c.code, l: `${c.symbol}  ${c.code}` }))} onChange={e => { const c = CURRENCIES.find(x => x.code === e.target.value); setCurrency(c); localStorage.setItem('ak_currency', c.code) }} /></Field>
-      <p className="mut" style={{ marginTop: 10 }}>Signed in as {user.email}</p>
+      <p className="mut" style={{ marginTop: 10 }}>{user ? `Signed in as ${user.email}` : '⚠️ Not protected yet: anyone with the app link’s key could read this data. Follow SECURITY.md to lock it (5 min).'}</p>
     </div>
     <h3>Theme</h3>
     <div className="card"><div className="grid4">{THEMES.map(t => <button key={t.id} onClick={() => { applyTheme(t); setTheme(t.id) }} style={{ padding: 10, borderRadius: 14, border: `2px solid ${theme === t.id ? `rgb(${t.p})` : 'transparent'}`, background: `rgb(${t.card})`, fontSize: 10, fontWeight: 700, color: `rgb(${t.text})` }}>
@@ -75,7 +75,7 @@ export function Settings({ lock }) {
       {row('Face ID / fingerprint', <button className={`chip ${bio ? 'on' : ''}`} onClick={toggleBio}>{bio ? 'On' : 'Off'}</button>)}
       {row('Auto-lock', <select className="inp" style={{ width: 120 }} value={autolock} onChange={e => { setAutolock(e.target.value); localStorage.setItem('ak_autolock', e.target.value) }}>{[['5', '5 min'], ['15', '15 min'], ['30', '30 min'], ['0', 'Off']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>)}
       {row('Lock now', <button className="btn sm ghost" onClick={lock}>Lock</button>)}
-      {row('Sign out of this device', <button className="btn sm danger" onClick={() => db.signOut()}>Sign out</button>)}
+      {user && row('Sign out of this device', <button className="btn sm danger" onClick={() => db.signOut()}>Sign out</button>)}
     </div>
     <h3>Data</h3>
     <div className="card">

@@ -15,7 +15,7 @@ export default function App() {
   useEffect(() => db.onAuthStateChanged(db.auth, setUser), [])
   useEffect(() => applyTheme(THEMES.find(t => t.id === localStorage.getItem('ak_theme')) || THEMES[0]), [])
   if (user === undefined) return <div className="lock"><div className="skel" style={{ width: 120, height: 120, borderRadius: 30 }} /></div>
-  return user ? <Vault user={user} /> : <Login />
+  return <Vault user={user} /> // PIN is the front door; sign-in only appears once the database is locked (SECURITY.md)
 }
 
 function Login() {
@@ -24,7 +24,7 @@ function Login() {
     e.preventDefault(); setBusy(true); setErr('')
     try { await db.signInWithEmailAndPassword(db.auth, v.email.trim(), v.password) } catch (x) { setErr(x.code === 'auth/invalid-credential' ? 'Wrong email or password.' : x.code === 'auth/operation-not-allowed' ? 'Enable Email/Password sign-in in Firebase first.' : x.message) } finally { setBusy(false) }
   }}>
-    <div style={{ fontSize: 44 }}>🏦</div><h1>AK Vault</h1><p className="sub">Sign in once on this device.</p>
+    <div style={{ fontSize: 44 }}>🏦</div><h1>AK Vault</h1><p className="sub">Your vault is locked to your account. Sign in once on this device.</p>
     <div style={{ width: '100%', maxWidth: 340 }}>
       <Field label="Email"><Input type="email" autoComplete="username" required value={v.email} onChange={e => setV({ ...v, email: e.target.value })} /></Field>
       <Field label="Password"><Input type="password" autoComplete="current-password" required value={v.password} onChange={e => setV({ ...v, password: e.target.value })} /></Field>
@@ -42,7 +42,7 @@ function useData(on) {
 }
 
 function Vault({ user }) {
-  const raw = useData(true)
+  const raw = useData(user?.uid || 'open') // resubscribe after signing in
   const [toast, toasts] = useToasts()
   const [open, close, sheet] = useSheet()
   const [locked, setLocked] = useState(true)
@@ -104,6 +104,7 @@ function Vault({ user }) {
   const go = (t, h) => { setTab(t); if (h) setHistTab(h); scrollTo(0, 0) }
   const ctx = { d, fmt, toast, open, close, user, currency, setCurrency, name, setName, hide }
 
+  if (denied === 'permission-denied' && !user) return <Login />
   if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut()}>Sign out</button></div>
   if (locked) return <><Lock settings={raw.settings} onUnlock={() => { last.current = Date.now(); setLocked(false) }} toast={toast} />{toasts}</>
 
