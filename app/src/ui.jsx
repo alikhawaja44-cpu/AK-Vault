@@ -31,7 +31,7 @@ export function Head({ title, onClose }) {
   return <div className="row between" style={{ marginBottom: 6 }}><h2>{title}</h2><button type="button" className="iconbtn" aria-label="Close" onClick={onClose}><X size={18} /></button></div>
 }
 
-export const Field = ({ label, children }) => <label className="f"><span>{label}</span>{children}</label>
+export const Field = ({ label, children, group }) => group ? <div className="f" role="group" aria-label={label}><span>{label}</span>{children}</div> : <label className="f"><span>{label}</span>{children}</label> // group: a grid of buttons, so tapping the caption doesn't pick one
 export const Input = props => <input className="inp" {...props} />
 export const Select = ({ options, ...props }) => <select className="inp" {...props}>{options.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
 export const Seg = ({ value, options, onChange }) => <div className="seg">{options.map(o => <button type="button" key={o.v} className={value === o.v ? 'on' : ''} onClick={() => onChange(o.v)}>{o.l}</button>)}</div>

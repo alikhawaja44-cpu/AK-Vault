@@ -43,7 +43,7 @@ export function nextDate(date, freq, anchorDay) {
   const d = parseDay(date), day = (freq === 'monthly' || freq === 'yearly') && Number(anchorDay) || d.getDate() // anchorDay keeps a 31st rule on month-ends
   if (freq === 'daily') d.setDate(day + 1)
   else if (freq === 'weekly') d.setDate(day + 7)
-  else if (freq === 'yearly') d.setFullYear(d.getFullYear() + 1)
+  else if (freq === 'yearly') { d.setDate(1); d.setFullYear(d.getFullYear() + 1); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())) } // 29 Feb -> 28 Feb, back to 29 in leap years
   else { d.setDate(1); d.setMonth(d.getMonth() + 1); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())) } // 31 Jan -> 28/29 Feb
   return ymd(d)
 }
@@ -60,9 +60,9 @@ export function occurrences(rule, to, cap = 400) {
 export function forecast({ accounts, recurring, expenses, credits }, days, now = today()) {
   const to = ymd(new Date(parseDay(now).getTime() + days * 864e5))
   const start = ymd(new Date(parseDay(now).getTime() - 60 * 864e5))
-  const recent = (a) => a.filter(x => !x.isRecurring && x.date >= start && x.date <= now)
+  const recent = (a) => a.filter(x => !x.isRecurring && x.date > start && x.date <= now) // exactly 60 days
   const daily = (sum(recent(credits)) - sum(recent(expenses))) / 60
-  const sched = recurring.filter(r => !r.paused).reduce((s, r) => s + occurrences(r, to).length * num(r.amount) * (r.type === 'income' ? 1 : -1), 0)
+  const sched = recurring.filter(r => !r.paused && accounts.some(a => a.id === r.accountId)).reduce((s, r) => s + occurrences(r, to).length * num(r.amount) * (r.type === 'income' ? 1 : -1), 0)
   return sum(accounts, a => a.balance) + sched + daily * days
 }
 
@@ -75,7 +75,7 @@ export function health({ accounts, expenses, credits, budgets, debts }, now = to
   const budget = budgets.length ? 1 - over / budgets.length : 0.6
   const liquid = sum(accounts, a => a.balance)
   const owe = sum(debts.filter(d => d.type === 'i_owe' && !d.settled))
-  const debt = liquid + owe > 0 ? Math.max(0, 1 - owe / Math.max(liquid, 1)) : 1
+  const debt = liquid <= 0 ? 0 : Math.max(0, 1 - owe / liquid)
   const months = [0, 1, 2].map(i => sum(expenses.filter(e => month(e.date) === addMonths(m, -i - 1))))
   const avg = sum(months, x => x) / 3
   const cushion = avg > 0 ? Math.min(1, liquid / avg / 3) : liquid > 0 ? 1 : 0.5 // 3 months of spend = full marks
@@ -111,12 +111,13 @@ export function toCSV(expenses, credits, accounts) {
 export function parseCSV(text) {
   const rows = [], re = /("([^"]|"")*"|[^,\n\r]*)(,|\r?\n|$)/g
   let row = [], m
-  while ((m = re.exec(text)) && m[0] !== '') {
-    row.push(m[1].startsWith('"') ? m[1].slice(1, -1).replace(/""/g, '"') : m[1].trim())
+  while ((m = re.exec(text))) {
+    row.push((m[1].startsWith('"') ? m[1].slice(1, -1).replace(/""/g, '"') : m[1].trim()).replace(/^'(?=[=+\-@])/, '')) // undo the export's formula guard
     if (m[3] !== ',') { rows.push(row); row = [] }
+    if (m[3] === '') break // end of text (also ends a last row whose final field is empty)
   }
   return rows.slice(1).filter(r => r.length >= 4).map(([type, name, amount, date, category, incomeCategory, , tags, note]) => ({
-    type: type?.toLowerCase(), name, amount: Number(amount), date, category: CATS.find(c => c.id === category || c.name === category)?.id || 'other', // v11 exported names
+    type: type?.toLowerCase(), name, amount: Number(String(amount || '').replace(/[,\s]|rs\.?|pkr/gi, '')), date: String(date || '').replace(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/, (_, d, mo, y) => `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`), /* d/m/yyyy from Excel */ category: CATS.find(c => c.id === category || c.name === category)?.id || 'other', // v11 exported names
     incomeCategory: INCOME_CATS.find(c => c.id === incomeCategory || c.name === incomeCategory)?.id || 'other', tags: tags ? tags.split(';').filter(Boolean) : [], note: note || '',
   })).filter(r => (r.type === 'income' || r.type === 'expense') && r.name && r.amount > 0 && /^\d{4}-\d{2}-\d{2}/.test(r.date))
 }

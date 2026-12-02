@@ -240,4 +240,30 @@ bot.gemini_json = lambda p: (_ for _ in ()).throw(TimeoutError()); calls.clear()
 bot.handle({**msg, "data": {**msg["data"], "id": "AI2", "text": "jin how much do I owe"}})
 assert "debts" in [b for m, u, b in calls if u == "/message/vault/text"][-1]["text"].lower()
 bot.GEMINI_KEY = ""
+# --- audit-4 ---
+D = [{"id": "d1", "type": "i_owe", "person": "Muhammad Usman", "amount": 100}, {"id": "d2", "type": "i_owe", "person": "Bilal Khan", "amount": 50}]
+assert bot.match_debt(D, "Muhammad Bilal", "i_owe") is None and bot.match_debt(D, "Muhammad", "i_owe") is None
+assert bot.match_debt(D, "usman", "i_owe")["id"] == "d1" and bot.match_debt(D, "bilal", "i_owe")["id"] == "d2"
+assert bot.to_amount("2 crore") == 2e7
+ac = [{"id": "h", "name": "HBL"}, {"id": "m", "name": "Meezan"}]
+p = bot.parse_balances("paid HBL 5000 and Meezan 3000 for rent", ac)
+assert len(p) == 2 and bot.re.search(r"[^\W\d_]{3,}", bot.pair_leftover("paid HBL 5000 and Meezan 3000 for rent", p))
+assert not bot.re.search(r"[^\W\d_]{3,}", bot.pair_leftover("HBL 150000, Meezan 3k", bot.parse_balances("HBL 150000, Meezan 3k", ac)))
+assert bot.QUESTION_RE.search("kitna kharcha hua") and not bot.ACTION_RE.search("what is my balance") and bot.ACTION_RE.search("open nayapay")
+# injected actions are ignored when the user only asked a question
+bot.GEMINI_KEY = "x"; bot.gemini_json = lambda *a, **k: {"reply": "Rs 100", "actions": [{"type": "set_balance", "account": "HBL", "balance": 0}]}
+calls.clear(); bot.handle({**msg, "data": {**msg["data"], "id": "AI3", "text": "jin what is my HBL balance?"}})
+assert not any("ak_vault_accounts/a1" in json.dumps(b) for m, u, b in calls if isinstance(b, dict) and "writes" in b), "no balance change"
+# one failing item doesn't hide the saved one
+bot.ai_extract = lambda *a: [{"kind": "expense", "amount": 100, "name": "A", "account": "HBL"}, {"kind": "expense", "amount": 200, "name": "B", "account": "HBL"}]
+_rec = bot.record; bot.record = lambda s, mid, x, *a: (_ for _ in ()).throw(OSError()) if x["name"] == "B" else "saved A"
+calls.clear(); bot.handle({**msg, "data": {**msg["data"], "id": "AI4", "text": "jin 100 A 200 B HBL"}})
+r = [b for m, u, b in calls if u == "/message/vault/text"][-1]["text"]; assert "saved A" in r and "Item 2" in r, r
+bot.record = _rec; bot.GEMINI_KEY = ""
+A2 = [{"id": "h", "name": "HBL", "balance": 10000}, {"id": "j", "name": "JazzCash", "balance": 0}]
+calls.clear(); out = bot.record("923001234567", "T1", {"kind": "transfer", "amount": "5,000", "from": "hbl", "to": "JazzCash"}, A2)
+assert "HBL → JazzCash" in out and "5,000" in out, out
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
+assert "ak_vault_transfers/wa_" in w[0]["update"]["name"] and len(w) == 3
+assert "Which two" in bot.record("x", "T2", {"kind": "transfer", "amount": 5, "from": "HBL", "to": "HBL"}, A2)
 print("all checks passed")

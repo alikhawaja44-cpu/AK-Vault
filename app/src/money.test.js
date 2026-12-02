@@ -8,7 +8,7 @@ assert.equal(nextDate('2026-12-29', 'weekly'), '2027-01-05')
 assert.deepEqual(occurrences({ nextDate: '2026-11-01', frequency: 'weekly' }, '2026-11-20'), ['2026-11-01', '2026-11-08', '2026-11-15'])
 
 const accounts = [{ id: 'a', name: 'HBL', balance: 100000 }]
-const recurring = [{ name: 'Rent', amount: 30000, type: 'expense', frequency: 'monthly', nextDate: '2026-12-01' }, { name: 'Salary', amount: 80000, type: 'income', frequency: 'monthly', nextDate: '2026-12-05' }]
+const recurring = [{ name: 'Rent', amount: 30000, type: 'expense', accountId: 'a', frequency: 'monthly', nextDate: '2026-12-01' }, { name: 'Salary', amount: 80000, type: 'income', accountId: 'a', frequency: 'monthly', nextDate: '2026-12-05' }]
 assert.equal(forecast({ accounts, recurring, expenses: [], credits: [] }, 30, '2026-11-30'), 150000)
 
 const h = health({ accounts, expenses: [{ amount: 50000, date: '2026-11-10', category: 'food' }], credits: [{ amount: 100000, date: '2026-11-01' }], budgets: [{ category: 'food', limit: 40000 }], debts: [] }, '2026-11-30')
@@ -36,3 +36,10 @@ assert.equal(occurrences({ nextDate: '2026-01-06', frequency: 'daily', anchorDay
 assert.equal(parseCSV('Type,Name,Amount,Date,Category\nExpense,KFC,500,2026-01-01,Food & Dining')[0].category, 'food')
 assert.equal(zakat(1000000, 2500).due, 25000); assert.equal(zakat(100000, 2500).due, 0)
 console.log('money.js: all checks passed')
+// audit-4 regressions
+assert.equal(nextDate('2024-02-29', 'yearly', 29), '2025-02-28')
+assert.equal(nextDate('2027-02-28', 'yearly', 29), '2028-02-29')
+const csv2 = parseCSV("Type,Name,Amount,Date,Category\nExpense,a,\"1,500\",2026-01-01,food\nExpense,b,200,2/1/2026,")
+assert.equal(csv2.length, 2); assert.equal(csv2[0].amount, 1500); assert.equal(csv2[1].date, '2026-01-02')
+assert.equal(parseCSV("Type,Name,Amount,Date\nExpense,'=x,5,2026-01-01")[0].name, '=x')
+console.log('audit-4 checks passed')

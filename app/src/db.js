@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app'
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, clearIndexedDbPersistence, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc } from 'firebase/firestore'
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, clearIndexedDbPersistence, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc, getDocs, query, where } from 'firebase/firestore'
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut as fbSignOut, sendPasswordResetEmail } from 'firebase/auth'
 import { useEffect, useState } from 'react'
 import { num, today, nextDate } from './money.js'
@@ -94,10 +94,13 @@ export async function adjustBalance(accountId, delta) {
 export const setBalance = (accountId, value) => updateDoc(ref('accounts', accountId), { balance: num(value) })
 
 export async function addToGoal(goal, amount) {
-  const b = writeBatch(db)
-  b.update(ref('goals', goal.id), { saved: increment(Math.max(num(amount), -num(goal.saved))) }) // never below 0
-  if (goal.deductFromAccount) bal(b, goal.accountId, -Math.max(num(amount), -num(goal.saved)))
-  await b.commit()
+  await runTransaction(db, async tx => {
+    const g = (await tx.get(ref('goals', goal.id))).data()
+    if (!g) throw new Error('This goal was deleted')
+    const delta = Math.max(num(amount), -num(g.saved)) // never below 0, using the live total
+    tx.update(ref('goals', goal.id), { saved: increment(delta) })
+    if (g.deductFromAccount) bal(tx, g.accountId, -delta)
+  })
 }
 
 // Lending money takes it out of an account; borrowing puts it in.
@@ -136,13 +139,17 @@ export async function deletePayment(p, debt) {
 }
 
 // Deleting a debt that moved money (lent from / borrowed into an account) puts that money back.
-export async function deleteDebt(debt, payments = []) {
-  const mine = payments.filter(p => p.debtId === debt.id), b = writeBatch(db)
-  const orig = debt.principal ?? num(debt.amount) + mine.reduce((s, p) => s + num(p.amount), 0) // principal: edits to "remaining" don't change money moved
-  if (debt.accountId) bal(b, debt.accountId, (debt.type === 'owes_me' ? 1 : -1) * num(orig))
-  for (const p of mine) { bal(b, p.accountId, -num(p.accountDelta ?? (p.accountId ? (debt.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0))); b.delete(ref('debtpayments', p.id)) }
-  b.delete(ref('debts', debt.id))
-  await b.commit()
+export async function deleteDebt(debt) {
+  const ids = (await getDocs(query(collection(db, P + 'debtpayments'), where('debtId', '==', debt.id)))).docs.map(x => x.id) // incl. WhatsApp payments not on screen yet
+  await runTransaction(db, async tx => {
+    const cur = (await tx.get(ref('debts', debt.id))).data()
+    if (!cur) throw new Error('Already deleted')
+    const mine = (await Promise.all(ids.map(id => tx.get(ref('debtpayments', id))))).filter(s => s.exists()).map(s => ({ id: s.id, ...s.data() }))
+    const orig = cur.principal ?? num(cur.amount) + mine.reduce((s, p) => s + num(p.amount), 0) // principal: edits to "remaining" don't change money moved
+    if (cur.accountId) bal(tx, cur.accountId, (cur.type === 'owes_me' ? 1 : -1) * num(orig))
+    for (const p of mine) { bal(tx, p.accountId, -num(p.accountDelta ?? (p.accountId ? (cur.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0))); tx.delete(ref('debtpayments', p.id)) }
+    tx.delete(ref('debts', debt.id))
+  })
 }
 
 // Deleting a goal that took money from an account returns what was saved.
@@ -159,14 +166,16 @@ export async function runRecurring(rules, accounts) {
   let ran = 0
   for (let r of rules) {
     if (!r.nextDate || r.nextDate > today() || r.paused) continue
-    const acc = accounts.find(a => a.id === r.accountId)
-    if (!acc) continue
+    if (!accounts.some(a => a.id === r.accountId)) continue
     ran += await runTransaction(db, async tx => {
       const snap = await tx.get(ref('recurring', r.id))
       const rule = snap.data()
       let d = rule?.nextDate, n = 0
       if (!d || rule.paused) return 0
-      r = { ...r, ...rule } // book what the rule says now, not the copy from before the transaction
+      r = { ...r, ...rule, anchorDay: rule.anchorDay || Number(d.slice(8, 10)) } // book what the rule says now; pin the day so 31st rules don't drift to 28th
+      const as = await tx.get(ref('accounts', r.accountId)) // the rule's account now (it may have been changed on another device)
+      if (!as.exists()) return 0
+      const acc = { id: as.id, ...as.data() }
       while (d <= today() && n < 60) {
         const income = r.type === 'income'
         tx.set(ref(income ? 'credits' : 'expenses'), income
@@ -175,7 +184,7 @@ export async function runRecurring(rules, accounts) {
         tx.update(ref('accounts', acc.id), { balance: increment((income ? 1 : -1) * num(r.amount)) })
         d = nextDate(d, r.frequency, r.anchorDay); n++
       }
-      tx.update(ref('recurring', r.id), { nextDate: d })
+      tx.update(ref('recurring', r.id), { nextDate: d, anchorDay: r.anchorDay })
       return n
     })
   }
@@ -201,10 +210,13 @@ export async function bumpTags(tags, known) {
 }
 
 export const backupAll = (data) => JSON.stringify({ app: 'AK-Vault', version: 12, exportedAt: now(), data }, null, 1)
-export async function restoreAll(json) {
+// Replaces the vault with the backup (merging would rewind recurring dates and re-book bills).
+export async function restoreAll(json, current = {}) {
   const { app, data } = JSON.parse(json)
   if (app !== 'AK-Vault' || !data) throw new Error('Not an AK Vault backup')
-  const docs = COLLECTIONS.flatMap(c => (data?.[c] || []).filter(d => d.id).map(({ id, ...rest }) => [ref(c, id), rest]))
-  for (let i = 0; i < docs.length; i += 450) { const b = writeBatch(db); docs.slice(i, i + 450).forEach(([r, x]) => b.set(r, x, { merge: true })); await b.commit() }
-  return docs.length
+  const keep = new Set(COLLECTIONS.flatMap(c => (data[c] || []).map(d => c + '/' + d.id)))
+  const ops = [...COLLECTIONS.flatMap(c => (current[c] || []).filter(d => !keep.has(c + '/' + d.id)).map(d => b => b.delete(ref(c, d.id)))),
+    ...COLLECTIONS.flatMap(c => (data[c] || []).filter(d => d.id).map(({ id, ...rest }) => b => b.set(ref(c, id), rest)))]
+  for (let i = 0; i < ops.length; i += 450) { const b = writeBatch(db); ops.slice(i, i + 450).forEach(f => f(b)); await b.commit() }
+  return ops.length
 }

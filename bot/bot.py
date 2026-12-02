@@ -33,7 +33,7 @@ FS = f"https://firestore.googleapis.com/v1/{DOCS}"
 CATS = ["food", "fuel", "bills", "shopping", "entertainment", "health", "education", "travel", "groceries", "other"]
 INCOME_CATS = ["salary", "freelance", "business", "rental", "gift", "investment", "other"]
 MAX_AMOUNT = float(E("MAX_AMOUNT", "5000000"))  # sanity cap per entry
-MEDIA_OK = ("image/jpeg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav")
+MEDIA_OK = ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav")
 MAX_MEDIA = 15_000_000  # Gemini inline limit is ~20 MB
 _seen, _seen_lock = {}, threading.Lock()  # message ids already handled (cold-start duplicates)
 
@@ -140,7 +140,9 @@ Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Incom
 People with open debts: {people}.
 If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000, Meezan 40k", "jazzcash has 3000 now"),
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
-Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"ask"|"ignore","name":short merchant/description,"amount":number,
+Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
+{{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
+Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","name":short merchant/description,"amount":number,
 "date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
@@ -153,28 +155,19 @@ def ai_extract(text, media, mime, accounts, people=()):
     parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
                                     cats=CATS, icats=INCOME_CATS, text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
-    body = {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}
-    err, t0 = None, time.monotonic()
-    for m in MODELS:
-        if err and time.monotonic() - t0 > 20: break  # Vercel stops us at 60s: no time for another model  # fall back to the next model on quota/overload errors
-        try:
-            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=15)
-            return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
-        except Exception as e:
-            err = e
-    raise err
+    return gemini_json(parts, 0)
 
 
 def to_amount(v):
     """1500 | '1,500' | 'Rs. 1,500' | '1.5k' | '2 lakh' | '-500' -> float (0 if none)."""
     if isinstance(v, (int, float)): return float(v)
-    m = re.search(r"(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", str(v or ""), re.I)  # keeps "-": balances can be overdrawn
-    return float(m[1].replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5}.get((m[2] or "").lower(), 1) if m else 0.0
+    m = re.search(r"(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh|crore|cr)?\b", str(v or ""), re.I)  # keeps "-": balances can be overdrawn
+    return float(m[1].replace(",", "")) * {"k": 1e3, "lac": 1e5, "lakh": 1e5, "crore": 1e7, "cr": 1e7}.get((m[2] or "").lower(), 1) if m else 0.0
 
 
 def quick_parse(text):
     """No-AI fallback for plain texts like '1500 petrol' or '+50000 salary'."""
-    ms = list(re.finditer(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?\s*(?:k|lac|lakh)?\b)", text or "", re.I))
+    ms = list(re.finditer(r"(\+)?\s*(\d[\d,]*(?:\.\d+)?\s*(?:k|lac|lakh|crore|cr)?\b)", text or "", re.I))
     if not ms: return None
     m = max(ms, key=lambda x: to_amount(x.group(2)))  # "2 coffees 500" -> 500
     words = re.sub(re.escape(m.group(0)), " ", text).strip(" -:") or "Expense"
@@ -206,11 +199,45 @@ def match_debt(debts, person, dtype):
     p = str(person or "").strip().lower()
     if len(p) < 2: return None
     hits = [d for d in debts if d.get("type") == dtype and not d.get("settled") and float(d.get("amount") or 0) > 0
-            and set(p.split()) & set(str(d.get("person", "")).lower().split())]  # whole words: "Alishba" != "Ali"
-    return sorted(hits, key=lambda d: str(d.get("dueDate") or "9999"))[0] if hits else None
+            and name_match(p, str(d.get("person", "")).lower())]
+    return sorted(hits, key=lambda d: (str(d.get("person", "")).lower() != p, str(d.get("dueDate") or "9999")))[0] if hits else None
+
+
+COMMON = {"muhammad", "mohammad", "muhammed", "mohd", "m", "ali", "ahmed", "ahmad", "khan", "syed", "sheikh", "malik", "bhai", "sahab", "mr", "bibi"}
+
+
+def name_match(a, b):
+    """Whole words, and every word of the shorter name in the longer: 'Muhammad Bilal' != 'Muhammad Usman'."""
+    wa, wb = set(a.split()), set(b.split())
+    short, long_ = sorted((wa, wb), key=len)
+    if not short or not short <= long_: return False
+    return a == b or bool(short - COMMON)  # "Muhammad" alone is too common to match anyone
+
+
+def find_acc(accounts, name):
+    n = str(name or "").strip().lower()
+    return next((a for a in accounts if str(a.get("name", "")).lower() == n), None) or \
+        next((a for a in accounts if n and n in str(a.get("name", "")).lower()), None)
+
+
+def record_transfer(sender, msg_id, tx, accounts):
+    amt, a, b = abs(to_amount(tx.get("amount"))), find_acc(accounts, tx.get("from")), find_acc(accounts, tx.get("to"))
+    if not (a and b) or a["id"] == b["id"]:
+        return "↔️ Which two accounts? e.g. *jin 5000 HBL to JazzCash*. Yours: " + ", ".join(str(x.get("name")) for x in accounts)
+    if not 0 < amt <= MAX_AMOUNT: return "🤔 How much? e.g. *jin 5000 HBL to JazzCash*."
+    doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]
+    now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    f = {"from": a["id"], "to": b["id"], "amount": amt, "note": ("WhatsApp " + str(tx.get("note") or "")).strip()[:200], "date": str(dt.datetime.now(TZ).date()), "createdAt": now}
+    if not commit_once([{"update": {"name": f"{DOCS}/ak_vault_transfers/{doc_id}", "fields": {k: enc(v) for k, v in f.items()}}, "currentDocument": {"exists": False}},
+                        balance_write(a["id"], -amt), balance_write(b["id"], amt)]): return None
+    remember(sender, "transfers", doc_id)
+    a["balance"], b["balance"] = float(a.get("balance") or 0) - amt, float(b.get("balance") or 0) + amt
+    return (f"↔️ *Transfer saved* · {CURRENCY} {amt:,.0f}\n{a.get('name')} → {b.get('name')}\n"
+            f"💰 {a.get('name')}: {CURRENCY} {a['balance']:,.0f} · {b.get('name')}: {CURRENCY} {b['balance']:,.0f}\n_Reply *undo* to remove._")
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
+    if tx.get("kind") == "transfer": return record_transfer(sender, msg_id, tx, accounts)
     amt = abs(to_amount(tx.get("amount")))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
@@ -248,7 +275,7 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
                          "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)]):
         return None  # duplicate delivery, already answered
     remember(sender, col, doc_id)
-    new_bal = float(acc.get("balance") or 0) + sign * amt
+    new_bal = acc["balance"] = float(acc.get("balance") or 0) + sign * amt  # next item of the same screenshot sees it
     icon = "🔴" if sign < 0 else "🟢"
     warn = "\n⚠️ Balance is now negative." if new_bal < 0 else ""
     if sign < 0:
@@ -314,11 +341,20 @@ def commit_once(writes):
 SET_RE = re.compile(r"^\s*(set|update|bal(ance)?s?)\b[\s:,-]*", re.I)
 
 
+def pair_leftover(text, pairs):
+    rest = SET_RE.sub("", text)
+    for a, _ in pairs: rest = re.sub(rf"(?<!\w){re.escape(str(a.get('name', '')))}\s*[:=-]?\s*(?:rs\.?|pkr)?\s*-?\d[\d,.]*\s*(?:k|lac|lakh|crore|cr)?", " ", rest, count=1, flags=re.I)
+    return re.sub(r"\b(and|aur|now|has|have|is|in|mein|me|hai|hain|rs|pkr|balance|balances)\b", " ", rest, flags=re.I)
+
+
+QUESTION_RE = re.compile(r"\?|\b(what|how|when|which|who|show|tell|kitna|kitne|kitni|kya|kab|kis|batao|dikhao|statement|report|summary)\b", re.I)
+
+
 def parse_balances(text, accounts):
     """'set HBL 150000, Meezan: 40,000 JazzCash 3k' -> [(account, 150000.0), ...] for known account names."""
     out, rest = [], SET_RE.sub("", text)
     for a in sorted(accounts, key=lambda a: -len(str(a.get("name", "")))):  # longest names first ("HBL Savings" before "HBL")
-        m = re.search(rf"(?<!\w){re.escape(str(a.get('name', '')))}\s*(?:[:=]|-(?=\s))?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh)?\b", rest, re.I)
+        m = re.search(rf"(?<!\w){re.escape(str(a.get('name', '')))}\s*(?:[:=]|-(?=\s))?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?)\s*(k|lac|lakh|crore|cr)?\b", rest, re.I)
         if a.get("name") and m:
             n = to_amount(m.group(0)[m.start(1) - m.start():])
             out.append((a, n)); rest = rest[:m.start()] + " " + rest[m.end():]
@@ -336,7 +372,7 @@ def apply_balances(sender, pairs):
 
 def command(sender, cmd):
     if cmd in ("help", "hi", "menu", "start"):
-        return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, a payment screenshot, a receipt PDF or a voice note.\n"
+        return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, *5000 HBL to JazzCash*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
                 "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin bills* · *jin undo*\n"
@@ -387,10 +423,12 @@ def command(sender, cmd):
         f = {k: dec(v) for k, v in cur.get("fields", {}).items()}
         writes = [{"delete": cur["name"], "currentDocument": {"updateTime": cur["updateTime"]}}, forget]
         a = float(f.get("amount") or 0)
-        back = {"expenses": a, "credits": -a, "debts": a if f.get("type") == "owes_me" else -a, "debtpayments": -float(f.get("accountDelta") or 0), "accounts": 0}[col]
+        back = {"expenses": a, "credits": -a, "debts": (lambda p: p if f.get("type") == "owes_me" else -p)(float(f.get("principal") or a)), "debtpayments": -float(f.get("accountDelta") or 0), "accounts": 0, "transfers": 0}[col]
         if col == "debtpayments" and f.get("debtId"):  # put the amount back on the debt and reopen it
             writes.append({"transform": {"document": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fieldTransforms": [{"fieldPath": "amount", "increment": {"doubleValue": a}}]}})
             writes.append({"update": {"name": f"{DOCS}/ak_vault_debts/{f['debtId']}", "fields": {"settled": enc(False)}}, "updateMask": {"fieldPaths": ["settled"]}})
+        if col == "transfers":
+            writes += [balance_write(f["from"], a), balance_write(f["to"], -a)]
         if f.get("accountId") and back:
             writes.append(balance_write(f["accountId"], back))
         fs_commit(writes)
@@ -419,22 +457,35 @@ USER: {text}"""
 def chat_state(sender):
     try:
         f = http("GET", f"{FS}/ak_vault_botstate/chat_{sender}?key={FB_KEY}", headers=auth()).get("fields", {})
-        return json.loads(dec(f.get("h", {"stringValue": "[]"}))), json.loads(dec(f.get("notes", {"stringValue": "[]"})))
-    except Exception:
-        return [], []
+        return json.loads(dec(f.get("h", {"stringValue": "[]"}))), json.loads(dec(f.get("notes", {"stringValue": "[]"}))), True
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return [], [], True
+        print("chat read failed:", repr(e), flush=True)
+    except Exception as e:
+        print("chat read failed:", repr(e), flush=True)
+    return [], [], False  # don't save over notes we couldn't read
 
 
-def gemini_json(prompt):
-    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
-    err, t0 = None, time.monotonic()
-    for m in MODELS:
-        if err and time.monotonic() - t0 > 20: break
+def left():
+    """Seconds left of the 60s Vercel run (handle() starts the clock); 50 keeps room to reply."""
+    return 50 - (time.monotonic() - _clock[0])
+
+
+_clock = [time.monotonic()]
+
+
+def gemini_json(parts, temp=0.2):
+    if isinstance(parts, str): parts = [{"text": parts}]
+    body = {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json", "temperature": temp}}
+    err = None
+    for m in MODELS:  # next model on quota/overload errors, while time allows
+        if left() < 8: break
         try:
-            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=20)
+            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=min(20, left() - 4))
             return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
         except Exception as e:
             err = e
-    raise err
+    raise err or TimeoutError("no time left")
 
 
 def vault_data(accounts, debts):
@@ -452,8 +503,11 @@ def vault_data(accounts, debts):
                        "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
 
 
+ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam)\b", re.I)
+
+
 def do_actions(sender, acts, accounts):
-    by, done, notes_add, notes_drop = {str(a.get("name", "")).lower(): a for a in accounts}, [], [], []
+    by, done, notes_add, notes_drop, pairs = {str(a.get("name", "")).lower(): a for a in accounts}, [], [], [], []
     for x in acts if isinstance(acts, list) else []:
         t, name = x.get("type"), str(x.get("name") or "").strip()[:40]
         if t == "create_account" and name:
@@ -470,21 +524,24 @@ def do_actions(sender, acts, accounts):
             fs_commit([{"update": {"name": f"{DOCS}/ak_vault_accounts/{a['id']}", "fields": {"name": enc(name)}}, "updateMask": {"fieldPaths": ["name"]}}])
             done.append(f"✏️ Renamed {a.get('name')} → *{name}*")
         elif t == "set_balance" and str(x.get("account", "")).lower() in by and x.get("balance") not in (None, ""):
-            done.append(apply_balances(sender, [(by[str(x["account"]).lower()], to_amount(x.get("balance")))]))
+            pairs.append((by[str(x["account"]).lower()], to_amount(x.get("balance"))))
         elif t == "remember" and x.get("note"): notes_add.append(str(x["note"])[:200])
         elif t == "forget" and x.get("note"): notes_drop.append(str(x["note"]))
+    if pairs: done.append(apply_balances(sender, pairs))  # one call, so one undo puts them all back
     return done, notes_add, notes_drop
 
 
 def assistant(sender, text, accounts, debts):
-    hist, notes = chat_state(sender)
+    hist, notes, ok = chat_state(sender)
     out = gemini_json(ASK.format(today=dt.datetime.now(TZ).strftime("%A %Y-%m-%d"), cur=CURRENCY, notes=notes or "none",
                                  data=vault_data(accounts, debts), hist=json.dumps(hist[-8:]), text=text))
-    done, add, drop = do_actions(sender, out.get("actions"), accounts)
+    # Actions only when the user's own words ask for one: DATA (merchant names from screenshots) can't trigger changes.
+    done, add, drop = do_actions(sender, out.get("actions"), accounts) if ACTION_RE.search(text) else ([], [], [])
     notes = [n for n in notes if n not in drop] + add
     msg = "\n".join([str(out.get("reply") or "").strip()] + done).strip() or "🤔 Not sure. Try *jin help*."
     hist = (hist + [["user", text[:300]], ["bot", msg[:300]]])[-12:]
     try:
+        if not ok: return msg
         fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {"h": enc(json.dumps(hist)), "notes": enc(json.dumps(notes[-30:]))}}}])
     except Exception as e:
         print("chat save failed:", repr(e), flush=True)
@@ -513,6 +570,7 @@ def say(to, text):
 
 
 def handle(ev):
+    _clock[0] = time.monotonic()
     d = ev.get("data") or {}
     if ev.get("event") != "messages.upsert" or d.get("fromMe") or d.get("isGroup"):
         return
@@ -542,9 +600,7 @@ def handle(ev):
     try:
         out = command(sender, text.lower().strip(" ?!.")) if text and not d.get("mediaUrl") else None
         if out is None and SET_RE.match(text) and not d.get("mediaUrl"):
-            accs = fs_list("accounts")
-            out = apply_balances(sender, parse_balances(text, accs)) or \
-                "🏦 I couldn't match an account. Yours are: " + ", ".join(str(a.get("name")) for a in accs) + "\nExample: *jin set HBL 150000, Meezan 40000*"
+            out = apply_balances(sender, parse_balances(text, fs_list("accounts")))  # None ("set up a NayaPay account", "balance of HBL?") -> assistant
         if out is None:
             media, mime = None, d.get("mimetype") or ""
             if d.get("mediaUrl"):
@@ -561,14 +617,15 @@ def handle(ev):
             accounts = fs_list("accounts")
             debts = [x for x in fs_list("debts") if not x.get("settled")]
             tx = None
-            if GEMINI_KEY:
+            asked = bool(GEMINI_KEY and text and not media and QUESTION_RE.search(text) and not re.search(r"\d", text))  # plain question: skip the extract call
+            if GEMINI_KEY and not asked:
                 try:
                     tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}))
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
             items = [x for x in items if isinstance(x, dict)]
-            if text and not media and items and all(x.get("kind") in ("ask", "ignore") for x in items):
+            if text and not media and items and all(x.get("kind") in ("ask", "ignore") for x in items) or asked:
                 try: return say(to, assistant(sender, text, accounts, debts))
                 except Exception as e:
                     print("assistant failed:", repr(e), flush=True)
@@ -576,11 +633,12 @@ def handle(ev):
             if not items:  # AI off or failed: plain-text fallback.
                 g = guess_command(text) if not media else None
                 if g: return say(to, command(sender, g))
-                if not media and len(parse_balances(text, accounts)) >= 2:
-                    return say(to, apply_balances(sender, parse_balances(text, accounts)))
+                pairs = parse_balances(text, accounts) if not media else []
+                if len(pairs) >= 2 and not re.search(r"[^\W\d_]{3,}", pair_leftover(text, pairs)):  # only "HBL 150000, Meezan 3000", not "paid HBL 5000 for rent"
+                    return say(to, apply_balances(sender, pairs))
                 items = [quick_parse(text) or {}]
             sb = [x for x in items if x.get("kind") == "set_balances"] if not media else []  # a forwarded document can't rewrite balances
-            items = [x for x in items if x.get("kind") != "set_balances"]
+            items = [x for x in items if x.get("kind") not in ("set_balances", "ignore")] or ([] if mime.startswith("audio") else [{}])  # voice without "jin": stay quiet
             if sb:
                 by = {str(a.get("name", "")).lower(): a for a in accounts}
                 pairs = [(by[str(b.get("account", "")).lower()], to_amount(b.get("balance"))) for x in sb for b in x.get("balances") or []
@@ -589,7 +647,14 @@ def handle(ev):
                 if out: say(to, out)
                 return
             base = d.get("id") or str(time.time())
-            out = "\n\n".join(filter(None, (record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts) for i, x in enumerate(items[:10]))))
+            res = []
+            for i, x in enumerate(items[:10]):  # each item on its own: one failure must not hide (and invite re-sending) the saved ones
+                try: res.append(record(sender, base if i == 0 else f"{base}_{i}", x, accounts, text, debts))
+                except Exception as e:
+                    print("record failed:", repr(e), flush=True)
+                    res.append(f"⚠️ Item {i + 1} ({x.get('name') or 'entry'}) couldn't be saved. Send just that one again." if len(items) > 1 else None)
+                    if len(items) == 1: raise
+            out = "\n\n".join(filter(None, res))
         if out: say(to, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
