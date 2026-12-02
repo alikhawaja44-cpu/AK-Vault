@@ -23,6 +23,18 @@ export const INCOME_CATS = [
 export const ACCOUNT_TYPES = [{ v: 'bank', e: '🏦', l: 'Bank' }, { v: 'wallet', e: '👛', l: 'Wallet' }, { v: 'cash', e: '💵', l: 'Cash' }, { v: 'saving', e: '🏧', l: 'Savings' }, { v: 'credit', e: '💳', l: 'Credit card / loan' }]
 export const INV_TYPES = [{ v: 'stocks', e: '📈', l: 'Stocks' }, { v: 'gold', e: '🥇', l: 'Gold' }, { v: 'real_estate', e: '🏠', l: 'Property' }, { v: 'crypto', e: '₿', l: 'Crypto' }, { v: 'bonds', e: '📜', l: 'Bonds' }, { v: 'business', e: '🏢', l: 'Business' }, { v: 'other', e: '💎', l: 'Other' }]
 export const FREQS = ['daily', 'weekly', 'monthly', 'yearly']
+// Account / holding currencies. Crypto prices come from CoinGecko, fiat from open.er-api.com (both free, no key).
+export const CRYPTO = { USDT: 'tether', USDC: 'usd-coin', BTC: 'bitcoin', ETH: 'ethereum', BNB: 'binancecoin', SOL: 'solana', XRP: 'ripple', DOGE: 'dogecoin', TRX: 'tron', TON: 'the-open-network', ADA: 'cardano', LTC: 'litecoin', PEPE: 'pepe', SHIB: 'shiba-inu', XAU: 'tether-gold' }
+export const FIAT = ['PKR', 'USD', 'EUR', 'GBP', 'AED', 'SAR', 'QAR', 'KWD', 'OMR', 'JPY', 'CNY', 'INR', 'CAD', 'AUD', 'TRY', 'MYR', 'THB', 'CHF']
+export const SYMBOLS = { PKR: 'Rs', USD: '$', EUR: '€', GBP: '£', JPY: '¥', CNY: 'CN¥', INR: '₹', AED: 'AED', SAR: 'SAR', TRY: '₺', THB: '฿', CHF: 'CHF', CAD: 'C$', AUD: 'A$' }
+export const symbolOf = c => SYMBOLS[c] || c
+// How much one unit of `code` is worth in the base currency, or null while rates are unknown.
+export const perUnit = (code, base, rates) => {
+  const c = String(code || base).toUpperCase()
+  if (c === base) return 1
+  if (CRYPTO[c]) return rates?.crypto?.[CRYPTO[c]] ?? null
+  return rates?.fx?.[c] ? 1 / rates.fx[c] : null
+}
 export const CURRENCIES = [{ code: 'PKR', symbol: 'Rs' }, { code: 'USD', symbol: '$' }, { code: 'EUR', symbol: '€' }, { code: 'GBP', symbol: '£' }, { code: 'INR', symbol: '₹' }, { code: 'AED', symbol: 'د.إ' }, { code: 'SAR', symbol: '﷼' }]
 
 export const cat = id => CATS.find(c => c.id === id) || CATS.at(-1)
@@ -63,7 +75,7 @@ export function forecast({ accounts, recurring, expenses, credits }, days, now =
   const recent = (a) => a.filter(x => !x.isRecurring && x.date > start && x.date <= now) // exactly 60 days
   const daily = (sum(recent(credits)) - sum(recent(expenses))) / 60
   const sched = recurring.filter(r => !r.paused && accounts.some(a => a.id === r.accountId)).reduce((s, r) => s + occurrences(r, to).length * num(r.amount) * (r.type === 'income' ? 1 : -1), 0)
-  return sum(accounts, a => a.balance) + sched + daily * days
+  return sum(accounts, a => a.value ?? a.balance) + sched + daily * days
 }
 
 // 0-100 score from savings rate, budget discipline, debt load and emergency cushion.
@@ -73,7 +85,7 @@ export function health({ accounts, expenses, credits, budgets, debts }, now = to
   const savings = inc > 0 ? Math.max(0, Math.min(1, (inc - exp) / inc / 0.3)) : exp ? 0 : 0.5 // 30% savings = full marks
   const over = budgets.filter(b => sum(inMonth(expenses).filter(e => e.category === b.category)) > num(b.limit)).length
   const budget = budgets.length ? 1 - over / budgets.length : 0.6
-  const liquid = sum(accounts, a => a.balance)
+  const liquid = sum(accounts, a => a.value ?? a.balance)
   const owe = sum(debts.filter(d => d.type === 'i_owe' && !d.settled))
   const debt = liquid <= 0 ? 0 : Math.max(0, 1 - owe / liquid)
   const months = [0, 1, 2].map(i => sum(expenses.filter(e => month(e.date) === addMonths(m, -i - 1))))
@@ -132,3 +144,6 @@ export async function sha256(s) {
   const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
   return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('')
 }
+
+// Same amount in the base currency (falls back to the raw number when the rate is unknown, e.g. offline first run).
+export const inBase = (amount, code, base, rates) => num(amount) * (perUnit(code, base, rates) ?? 1)

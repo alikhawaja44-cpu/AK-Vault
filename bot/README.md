@@ -42,6 +42,11 @@ open an account (`jin open a NayaPay account with 2000`), rename one, set a bala
 It keeps your last 6 exchanges so follow-ups work ("and yesterday?"). Memory lives in `ak_vault_botstate/chat_<number>`. `jin undo` removes a just-opened account.
 Without AI it still understands plain questions like "how much do I owe", "aaj kitna kharcha", "statement".
 
+## Currencies & crypto
+Accounts can hold any currency or coin (JPY cash, USD, AED, USDT/BTC on Binance). Balances stay in that currency; totals use live rates
+(open.er-api.com for currencies, CoinGecko for coins — both free, no key). Examples: `jin I have 40,000 yen at home, add it as cash`,
+`jin Home Cash is in yen`, `jin 100 USDT Binance to HBL`, `jin $20 Netflix HBL` (books the rupee amount). Optional env: `BASE_CURRENCY` (default PKR).
+
 ## Nightly report
 Every night at 9 pm (PKT) Vercel Cron calls `/cron` and the bot WhatsApps you today's spending, the month total and anything due tomorrow.
 Optional env: `REPORT_TO` (number to send it to; default = your first 92… number in `ALLOWED_NUMBERS`; set it if yours is a LID), `CRON_SECRET`.

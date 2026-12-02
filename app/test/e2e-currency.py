@@ -1,0 +1,23 @@
+from playwright.sync_api import sync_playwright
+errs=[]
+with sync_playwright() as p:
+    b=p.chromium.launch(executable_path='/usr/bin/google-chrome')
+    pg=b.new_page(viewport={'width':390,'height':844})
+    pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m:m.type=='error' and errs.append(m.text))
+    pg.goto('http://localhost:5199/'); pg.wait_for_timeout(1200)
+    for k in '1234': pg.click(f'.pad button:text-is("{k}")')
+    pg.wait_for_timeout(800)
+    nw=pg.locator('.hero .big').first.inner_text()
+    pg.click('.nav button:has-text("Debts")'); pg.wait_for_timeout(400)
+    pg.click('button:text-is("Accounts")'); pg.wait_for_timeout(300)
+    pg.click('button:has-text("Add account")'); pg.wait_for_timeout(300)
+    pg.fill('.sheet input >> nth=0','Yen cash')
+    pg.select_option('.sheet select >> nth=0','JPY')
+    pg.fill('.sheet input[type=number]','40000')
+    pg.click('.sheet button:text-is("Save")'); pg.wait_for_timeout(600)
+    print('row:', pg.locator('.item:has-text("Yen cash")').first.inner_text().replace('\n',' | '))
+    pg.screenshot(path='/tmp/shots/fx.png',full_page=True)
+    pg.click('.nav button:has-text("Home")'); pg.wait_for_timeout(400)
+    print('networth', nw, '->', pg.locator('.hero .big').first.inner_text())
+    b.close()
+print('ERRORS:',errs[:5])

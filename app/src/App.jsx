@@ -5,7 +5,7 @@ import { Home, History, Insights, Plan, Wealth } from './views.jsx'
 import { Settings, THEMES, applyTheme } from './settings.jsx'
 import { TxForm, SplitForm, TransferForm } from './forms.jsx'
 import * as db from './db.js'
-import { sha256, sum, month, today, cat, CURRENCIES, ymd, dateOf, num } from './money.js'
+import { sha256, sum, month, today, cat, CURRENCIES, ymd, dateOf, num, CRYPTO, perUnit } from './money.js'
 
 // PKR/INR use lakh grouping (1,82,500); others the usual 182,500.
 const fmtNum = (n, code) => Math.abs(Math.round(Number(n || 0) * 100) / 100).toLocaleString(code === 'PKR' || code === 'INR' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2, minimumFractionDigits: Math.round(Number(n || 0) * 100) % 100 ? 2 : 0 }) // 1,250.50 not 1,250.5
@@ -54,14 +54,25 @@ function Vault({ user }) {
   const denied = Object.values(raw).find(x => x.error)?.error
 
   const docs = db.COLLECTIONS.map(c => raw[c].docs)
+  const base = currency.code
+  const rates = db.useRates(base, [...raw.accounts.docs.map(a => a.currency), ...raw.investments.docs.map(i => i.symbol)].map(c => CRYPTO[String(c || '').toUpperCase()]).filter(Boolean))
   const d = useMemo(() => {
     const x = Object.fromEntries(db.COLLECTIONS.map((c, i) => [c, docs[i]]))
-    for (const c of ['expenses', 'credits']) x[c] = x[c].map(t => t.date ? t : { ...t, date: dateOf(t) })
-    const liquid = sum(x.accounts, a => a.balance), invest = sum(x.investments, i => i.value)
+    // Foreign-currency accounts keep their own units in Firestore; everything shown/summed is converted to the base currency.
+    const per = c => perUnit(c, base, rates) ?? 1, accCur = Object.fromEntries(x.accounts.map(a => [a.id, a.currency || base]))
+    x.accounts = x.accounts.map(a => ({ ...a, value: num(a.balance) * per(a.currency) }))
+    for (const c of ['expenses', 'credits']) x[c] = x[c].map(t => {
+      t = t.date ? t : { ...t, date: dateOf(t) }
+      const cur = accCur[t.accountId]
+      return cur && cur !== base ? { ...t, amount: num(t.amount) * per(cur), _orig: t, cur } : t // _orig: forms edit the real units
+    })
+    x.transfers = x.transfers.map(t => accCur[t.from] && accCur[t.from] !== base ? { ...t, amount: num(t.amount) * per(accCur[t.from]), _orig: t, cur: accCur[t.from] } : t)
+    x.investments = x.investments.map(i => i.symbol && num(i.qty) && perUnit(i.symbol, base, rates) ? { ...i, value: num(i.qty) * perUnit(i.symbol, base, rates), live: true } : i)
+    const liquid = sum(x.accounts, a => a.value), invest = sum(x.investments, i => i.value)
     const owed = sum(x.debts.filter(t => t.type === 'owes_me' && !t.settled)), owe = sum(x.debts.filter(t => t.type === 'i_owe' && !t.settled))
     const goalCash = sum(x.goals.filter(g => g.deductFromAccount), g => g.saved) // money moved into goals is still yours
-    return { ...x, liquid, netWorth: liquid + invest + owed - owe + goalCash }
-  }, docs) // eslint-disable-line
+    return { ...x, liquid, rates, base, netWorth: liquid + invest + owed - owe + goalCash }
+  }, [...docs, rates, base]) // eslint-disable-line
   db.setKnownAccounts(d.accounts.map(a => a.id))
   const fmt = useCallback(n => hide ? '••••' : `${num(n) < 0 ? '−' : ''}${currency.symbol} ${fmtNum(n, currency.code)}`, [hide, currency])
 
@@ -96,7 +107,7 @@ function Vault({ user }) {
     for (const b of d.budgets) { const used = sum(d.expenses.filter(e => month(e.date) === m && e.category === b.category)); if (used >= b.limit * .8) out.push(['🎯', `${cat(b.category).name}: ${Math.round(used / b.limit * 100)}% of budget used`]) }
     for (const x of d.debts) if (!x.settled && x.dueDate && x.dueDate <= soon) out.push(['⏰', `${x.type === 'i_owe' ? 'Pay' : 'Collect from'} ${x.person}: ${fmt(x.amount)} ${x.dueDate < today() ? '(overdue)' : `due ${x.dueDate}`}`])
     for (const r of d.recurring) if (!r.paused && r.nextDate <= soon) out.push(['📅', `${r.name} ${fmt(r.amount)} on ${r.nextDate}`])
-    for (const a of d.accounts) if (a.balance < 0 && a.type !== 'credit') out.push(['⚠️', `${a.name} is negative: ${fmt(a.balance)}`])
+    for (const a of d.accounts) if (a.balance < 0 && a.type !== 'credit') out.push(['⚠️', `${a.name} is negative: ${fmt(a.value)}`])
     for (const g of d.goals) if (g.deadline && g.deadline < today() && g.saved < g.target) out.push(['🏁', `Goal “${g.name}” passed its deadline`])
     return out
   }, [d, fmt])

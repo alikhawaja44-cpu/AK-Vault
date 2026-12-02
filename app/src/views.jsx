@@ -3,7 +3,7 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip, PieChart, Pie, Cell
 import { ArrowDownLeft, ArrowUpRight, Repeat, ArrowLeftRight, Search, Pencil, Pause, Play, MessageCircle } from 'lucide-react'
 import { useApp, Bar as Progress, Empty, Seg } from './ui.jsx'
 import { TxForm, SplitForm, TransferForm, AccountForm, AdjustForm, DebtForm, PayDebtForm, InvestmentForm, BudgetForm, RecurringForm, GoalForm, GoalDepositForm } from './forms.jsx'
-import { CATS, INCOME_CATS, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd } from './money.js'
+import { CATS, INCOME_CATS, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd, symbolOf } from './money.js'
 import * as db from './db.js'
 
 const tip = { contentStyle: { background: 'rgb(var(--card))', border: '1px solid rgba(var(--text),.1)', borderRadius: 12, fontSize: 12 }, itemStyle: { color: 'rgb(var(--text))' } }
@@ -23,7 +23,7 @@ export function TxRow({ t, onClick, extra }) {
         {t.tags?.includes('whatsapp') && <MessageCircle size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}{t.isRecurring && <Repeat size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}</div>
       {extra}
     </div>
-    <div className={`num ${exp ? 'out' : tr ? 'sub' : 'in'}`} style={{ fontWeight: 800 }}>{exp ? '−' : tr ? '' : '+'}{fmt(t.amount)}</div>
+    <div className={`num ${exp ? 'out' : tr ? 'sub' : 'in'}`} style={{ fontWeight: 800 }}>{exp ? '−' : tr ? '' : '+'}{fmt(t.amount)}{t.cur && <div className="mut" style={{ fontWeight: 600 }}>{symbolOf(t.cur)} {native(t._orig.amount)}</div>}</div>
   </button>
 }
 
@@ -31,7 +31,7 @@ export function Home({ go }) {
   const { d, fmt, open } = useApp()
   const m = month(today())
   const mExp = sum(d.expenses.filter(e => month(e.date) === m)), mInc = sum(d.credits.filter(c => month(c.date) === m))
-  const liquid = sum(d.accounts, a => a.balance)
+  const liquid = sum(d.accounts, a => a.value)
   const in7 = ymd(new Date(Date.now() + 7 * 864e5))
   const upcoming = [
     ...d.recurring.filter(r => !r.paused).flatMap(r => occurrences(r, in7).map(date => ({ date, name: r.name, amount: r.amount, income: r.type === 'income' }))),
@@ -73,8 +73,8 @@ export function Home({ go }) {
     <h3>Accounts</h3>
     <div className="card">{d.accounts.map(a => <button key={a.id} className="item" onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>
       <div className="ico" style={{ background: (a.color?.startsWith('#') ? a.color : '#14b8a6') + '22' }}>{accIcon(a.type)}</div>
-      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 && num(a.balance) > 0 ? num(a.balance) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
-      <div className={`num ${num(a.balance) < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(a.balance)}</div></button>)}</div>
+      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 && num(a.value) > 0 ? num(a.value) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
+      <div style={{ textAlign: 'right' }}><div className={`num ${num(a.balance) < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(a.value)}</div><Native a={a} /></div></button>)}</div>
 
     {upcoming.length > 0 && <><h3>Next 7 days</h3><div className="card">{upcoming.slice(0, 6).map((u, i) => <div key={i} className="item">
       <div className="ico">{u.overdue ? '⚠️' : u.income ? '📥' : '📅'}</div>
@@ -267,7 +267,7 @@ export function Wealth({ initial = 'debts' }) {
       <button className="btn full" style={{ margin: '12px 0' }} onClick={() => open(<AccountForm onClose={() => open(null)} />)}>Add account</button>
       <div className="card">{d.accounts.map(a => <div key={a.id} className="item"><div className="ico">{accIcon(a.type)}</div>
         <button className="grow" style={{ textAlign: 'left' }} onClick={() => open(<AccountForm item={a} onClose={() => open(null)} />)}><div className="t">{a.name}</div><div className="mut">{ACCOUNT_TYPES.find(t => t.v === a.type)?.l || 'Bank'} · tap to edit</div></button>
-        <button className="num" style={{ fontWeight: 800 }} onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>{fmt(a.balance)}</button></div>)}</div>
+        <button className="num" style={{ fontWeight: 800 }} onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>{fmt(a.value)}<Native a={a} /></button></div>)}</div>
       <button className="btn ghost full" style={{ marginTop: 10 }} onClick={() => open(<TransferForm onClose={() => open(null)} />)}><ArrowLeftRight size={16} />Transfer between accounts</button>
     </>}
     {tab === 'debts' && <>
@@ -287,7 +287,7 @@ export function Wealth({ initial = 'debts' }) {
       {inv.length > 0 && <div className="card row"><div style={{ width: 120, height: 120 }}><ResponsiveContainer><PieChart><Pie data={inv} dataKey="value" innerRadius={34} outerRadius={56} stroke="none">{inv.map((x, i) => <Cell key={x.v} fill={colors[i % colors.length]} />)}</Pie></PieChart></ResponsiveContainer></div>
         <div className="grow">{inv.map((x, i) => <div key={x.v} className="row between"><span><i style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: colors[i % colors.length], marginRight: 6 }} />{x.e} {x.l}</span><span className="num sub">{fmt(x.value)}</span></div>)}</div></div>}
       {d.investments.length ? <div className="card">{d.investments.map(i => <button key={i.id} className="item" onClick={() => open(<InvestmentForm item={i} onClose={() => open(null)} />)}>
-        <div className="ico">{INV_TYPES.find(t => t.v === i.type)?.e || '💎'}</div><div className="grow"><div className="t">{i.name}</div><div className="mut">{i.note || 'Tap to update value'}</div></div><div className="num" style={{ fontWeight: 800 }}>{fmt(i.value)}</div></button>)}</div>
+        <div className="ico">{INV_TYPES.find(t => t.v === i.type)?.e || '💎'}</div><div className="grow"><div className="t">{i.name}</div><div className="mut">{i.live ? `${num(i.qty).toLocaleString('en-US', { maximumFractionDigits: 8 })} ${i.symbol} · live price` : i.note || 'Tap to update value'}</div></div><div className="num" style={{ fontWeight: 800 }}>{fmt(i.value)}</div></button>)}</div>
         : <Empty icon="📈" text="Gold, stocks, property, crypto — see your whole picture." />}
     </>}
     {tab === 'zakat' && <Zakat />}
@@ -297,8 +297,8 @@ export function Wealth({ initial = 'debts' }) {
 function Zakat() {
   const { d, fmt } = useApp()
   const [silver, setSilver] = useState(() => localStorage.getItem('ak_silver_tola') || '')
-  const cash = sum(d.accounts.filter(a => a.type !== 'credit'), a => Math.max(0, num(a.balance))) + sum(d.goals.filter(g => g.deductFromAccount), g => g.saved) // goal savings are still yours
-  const card = sum(d.accounts.filter(a => a.type === 'credit'), a => Math.max(0, -num(a.balance))) // what you owe on cards/loans
+  const cash = sum(d.accounts.filter(a => a.type !== 'credit'), a => Math.max(0, num(a.value))) + sum(d.goals.filter(g => g.deductFromAccount), g => g.saved) // goal savings are still yours
+  const card = sum(d.accounts.filter(a => a.type === 'credit'), a => Math.max(0, -num(a.value))) // what you owe on cards/loans
   const inv = sum(d.investments.filter(i => i.type !== 'real_estate'), i => i.value) // a home you live in is not zakatable
   const lent = sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)), owe = sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled)) + card
   const wealth = Math.max(0, cash + inv + lent - owe), z = zakat(wealth, silver)
@@ -311,4 +311,11 @@ function Zakat() {
       <div className="big num">{fmt(Math.round(z.due))}</div><div className="sub">{z.due ? 'Zakat due (2.5%) — once a lunar year has passed on this wealth' : 'Below nisab — no zakat due'}</div></div>}
     <p className="mut" style={{ marginTop: 10 }}>A guide only, excluding property you live in. For your exact case, ask a scholar.</p>
   </div>
+}
+
+const native = n => num(n).toLocaleString('en-US', { maximumFractionDigits: 8 })
+// Foreign-currency account: its own units under the converted value (¥ 40,000).
+function Native({ a }) {
+  const { d } = useApp()
+  return a.currency && a.currency !== d.base ? <div className="mut" style={{ fontWeight: 600 }}>{symbolOf(a.currency)} {native(a.balance)}</div> : null
 }
