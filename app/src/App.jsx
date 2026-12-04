@@ -120,7 +120,7 @@ function Vault({ user }) {
   if (denied) return <div className="lock"><div style={{ fontSize: 40 }}>⚠️</div><h2>Can't load your vault</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Firebase said “{denied}”. Your data is safe — nothing was changed.</p><button className="btn" onClick={() => location.reload()}>Retry</button></div> // never show an empty vault (or accept PIN 1234) on a load error
   if (locked) return <><Lock settings={raw.settings} onUnlock={() => { last.current = Date.now(); setLocked(false) }} toast={toast} />{toasts}</>
 
-  const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['wealth', HandCoins, 'Debts'], ['plan', Target, 'Plan']]
+  const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['wealth', HandCoins, 'Money'], ['plan', Target, 'Plan']]
   return <Ctx.Provider value={ctx}>
     <div className="shell">
       <div className="top">
@@ -143,7 +143,7 @@ function Vault({ user }) {
     </div>
     <nav className="nav"><div>{nav.map(([id, I, l]) => id === 'add'
       ? <button key={id} className="fab" aria-label="Add entry" onClick={() => open(<AddMenu />)}><Plus size={26} /></button>
-      : <button key={id} className={tab === id ? 'on' : ''} onClick={() => go(id, id === 'history' ? 'all' : undefined)}><I size={21} />{l}</button>)}</div></nav>
+      : <button key={id} className={tab === id ? 'on' : ''} onClick={() => go(id, id === 'history' ? 'all' : id === 'wealth' ? 'accounts' : undefined)}><I size={21} />{l}</button>)}</div></nav>
     {sheet}{toasts}
   </Ctx.Provider>
 }
