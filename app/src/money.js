@@ -16,7 +16,15 @@ export const CATS = [
 ]
 // Who an expense is for: the monthly expense profile.
 export const FOR = [{ v: 'home', l: '🏠 Home' }, { v: 'kids', l: '🧸 Kids' }, { v: 'me', l: '🧍 Me' }, { v: 'wife', l: '💐 Wife' }, { v: 'family', l: '👪 Family' }, { v: 'other', l: '📦 Other' }]
-export const forOf = (e) => e.for || ({ kids: 'kids', household: 'home', groceries: 'home', bills: 'home', fuel: 'me' })[e.category] || 'other'
+export const forOf = (e) => e.for || ({ kids: 'kids', household: 'home', groceries: 'home', bills: 'home', fuel: 'me', personal: 'me' })[e.category] || 'other'
+export const profileKey = s => String(s || '').trim().toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').slice(0, 20)
+// Profiles grow with use: the defaults plus every new "for" you or the WhatsApp bot have used, most-used first.
+export function profilesOf(expenses = [], credits = []) {
+  const n = {}
+  for (const e of [...expenses, ...credits]) if (e.for) n[e.for] = (n[e.for] || 0) + 1
+  const extra = Object.keys(n).filter(k => !FOR.some(f => f.v === k)).sort((a, b) => n[b] - n[a])
+  return [...FOR.slice(0, -1), ...extra.map(v => ({ v, l: '🏷️ ' + v.replace(/\b\p{L}/gu, c => c.toUpperCase()) })), FOR[FOR.length - 1]]
+}
 export const INCOME_CATS = [
   { id: 'salary', name: 'Salary', icon: '💼', color: '#10b981' },
   { id: 'freelance', name: 'Freelance', icon: '💻', color: '#14b8a6' },

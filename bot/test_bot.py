@@ -296,6 +296,12 @@ calls.clear(); out = bot.do_actions("923001234567", [{"type": "create_recurring"
 assert "tracked monthly" in out and "4th" in out, out
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]
 assert "ak_vault_recurring/wa_" in w["name"] and w["fields"]["anchorDay"] in ({"integerValue": "4"}, {"doubleValue": 4.0}), w["fields"].get("anchorDay")
-bot.fs_since = lambda *a, **k: [{"amount": 3200, "for": "kids"}, {"amount": 500, "category": "fuel"}]
-p = bot.command("x", "profile"); assert "Kids: Rs 3,200" in p and "Me: Rs 500" in p, p
+bot.fs_since = lambda col, *a, **k: [{"amount": 3200, "for": "kids"}, {"amount": 500, "category": "fuel"}] if col == "expenses" else [{"amount": 90000, "for": "business"}]
+p = bot.command("x", "profile"); assert "Kids: spent Rs 3,200" in p and "Me: spent Rs 500" in p and "Business: earned Rs 90,000" in p, p
+# profiles grow: a new "car" profile from the AI is kept and offered next time
+assert bot.profile_key("  Car!! ") == "car" and bot.profile_key("123") == ""
+bot._hist[:] = [bot._clock[0], [{"name": "Oil change", "for": "car"}, {"name": "Tyre", "for": "car"}, {"name": "x", "for": "kids"}]]
+assert bot.profiles()[:5] == bot.FOR[:5] and "car" in bot.profiles()
+calls.clear(); bot.record("923001234567", "P2", {"kind": "income", "amount": 5000, "name": "Uber", "for": "Car", "account": "HBL"}, [{"id": "h", "name": "HBL", "balance": 0}])
+f = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]["fields"]; assert f["for"] == {"stringValue": "car"}
 print("all checks passed")

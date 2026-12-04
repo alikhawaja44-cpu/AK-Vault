@@ -162,7 +162,7 @@ def acc_currencies():
 def monthly_note(name, date):
     """Spotted in 2+ earlier months and not a recurring rule yet -> suggest tracking it."""
     n = str(name).strip().lower()
-    past = [e for e in history() if str(e.get("name", "")).strip().lower() == n and str(e.get("date", ""))[:7] < date[:7]]
+    past = [e for e in history() if not e.get("income") and str(e.get("name", "")).strip().lower() == n and str(e.get("date", ""))[:7] < date[:7]]
     if len({str(e.get("date"))[:7] for e in past}) < 2 or any(str(r.get("name", "")).strip().lower() == n for r in fs_list("recurring")): return ""
     day = round(sum(int(str(e["date"])[8:10]) for e in past) / len(past))
     return f"\n🔁 You pay *{name}* every month (~{day}th). Say *jin make {name} monthly* and I'll track it."
@@ -206,8 +206,10 @@ If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
 Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
 {{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
-For expenses also give "for": who it is for, one of {fors}: kids = diapers/Pampers, baby milk/formula, toys, school fees, kids' clothes (category kids, NOT shopping);
-home = groceries, rent, utilities, maid, household items; me = petrol, bike, mobile, my clothes; wife = her clothes, salon, her things; family = parents/relatives.
+Also give "for" (the profile) for expenses AND income. Existing profiles: {fors}. Prefer one of them; if the entry clearly belongs to a new
+group that will repeat (e.g. car, bike, business, office, mother, rent property, committee), invent a short lowercase name (1-2 words) and it becomes a new profile.
+Defaults: kids = diapers/Pampers, baby milk/formula, toys, school fees, kids' clothes (category kids, NOT shopping);
+home = groceries, rent, utilities, maid, household items; me = petrol, bike, mobile, my clothes, my salary; wife = her clothes, salon, her things; family = parents/relatives.
 Learned from this user's past entries (follow them; "name→category/for"): {learned}
 User's rules: {rules}
 Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","for":"","name":short merchant/description,"amount":number,
@@ -223,12 +225,24 @@ def history():
     """Last ~3 months of expenses, once per message (learning + monthly detection)."""
     if _hist[0] != _clock[0]:
         since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=62)).replace(day=1)
-        try: _hist[:] = [_clock[0], fs_since("expenses", str(since), False)]
+        try: _hist[:] = [_clock[0], fs_since("expenses", str(since), False) + [{**c, "name": c.get("source"), "category": c.get("incomeCategory"), "income": True} for c in fs_since("credits", str(since), False)]]
         except Exception as e: print("history failed:", repr(e), flush=True); _hist[:] = [_clock[0], []]
     return _hist[1]
 
 
 _hist = [None, []]
+
+
+def profile_key(s):
+    k = re.sub(r"\s+", " ", re.sub(r"[^\w ]", "", str(s or "").lower())).strip()[:20]
+    return k if k and not k.isdigit() else ""
+
+
+def profiles():
+    """Defaults + every profile already used (newest data), most used first."""
+    n = {}
+    for e in history(): k = profile_key(e.get("for")); n[k] = n.get(k, 0) + 1 if k else 0
+    return FOR + sorted((k for k in n if k and k not in FOR), key=lambda k: -n[k])
 
 
 def learned():
@@ -241,7 +255,7 @@ def learned():
 
 def ai_extract(text, media, mime, accounts, people=(), rules=()):
     parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
-                                    cats=CATS, icats=INCOME_CATS, base=BASE, fors=FOR, learned=learned(), rules=list(rules)[-15:] or "none", text=text or "(none)")}]
+                                    cats=CATS, icats=INCOME_CATS, base=BASE, fors=profiles(), learned=learned(), rules=list(rules)[-15:] or "none", text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     return gemini_json(parts, 0)
 
@@ -361,14 +375,14 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     if tx["kind"] == "expense":
         col, sign = "expenses", -1
         cat = tx.get("category") if tx.get("category") in CATS else "other"
-        who = tx.get("for") if tx.get("for") in FOR else FOR_OF.get(cat, "other")
+        who = profile_key(tx.get("for")) or FOR_OF.get(cat, "other")
         fields = {"name": tx.get("name") or "Expense", "amount": amt, "date": date, "accountId": acc["id"], "category": cat, "for": who,
                   "customCategoryName": "", "note": note, "tags": ["whatsapp"], "isRecurring": False, "frequency": "monthly", "createdAt": now}
     else:
         col, sign = "credits", 1
         cat = tx.get("category") if tx.get("category") in INCOME_CATS else "other"
         fields = {"source": tx.get("name") or "Income", "amount": amt, "date": date, "accountId": acc["id"], "note": note, "tags": ["whatsapp"],
-                  "isRecurring": False, "frequency": "monthly", "incomeCategory": cat, "accountName": acc.get("name", ""), "createdAt": now}
+                  "isRecurring": False, "frequency": "monthly", "incomeCategory": cat, "for": profile_key(tx.get("for")) or "other", "accountName": acc.get("name", ""), "createdAt": now}
     if not commit_once([{"update": {"name": f"{DOCS}/ak_vault_{col}/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}},
                          "currentDocument": {"exists": False}}, balance_write(acc["id"], sign * amt)]):
         return None  # duplicate delivery, already answered
@@ -499,11 +513,16 @@ def command(sender, cmd):
     if cmd == "statement": cmd = "month"
     if cmd == "profile":
         by, m = {}, dt.datetime.now(TZ).strftime("%Y-%m")
+        inc = {}
         for e in fs_since("expenses", m + "-01"):
             w = e.get("for") or FOR_OF.get(e.get("category"), "other"); by[w] = by.get(w, 0) + float(e.get("amount") or 0)
-        if not by: return "🧾 Nothing spent this month yet."
+        for c in fs_since("credits", m + "-01"):
+            w = c.get("for") or "other"; inc[w] = inc.get(w, 0) + float(c.get("amount") or 0)
+        if not by and not inc: return "🧾 Nothing recorded this month yet."
         icons = {"home": "🏠", "kids": "🧸", "me": "🧍", "wife": "💐", "family": "👪", "other": "📦"}
-        return f"👤 *Expense profile · {m}*\n" + "\n".join(f"{icons.get(k, '•')} {k.title()}: {money(v)}" for k, v in sorted(by.items(), key=lambda x: -x[1])) + f"\n*Total: {money(sum(by.values()))}*"
+        line = lambda k: f"{icons.get(k, '🏷️')} {k.title()}: " + " · ".join(x for x in (f"spent {money(by[k])}" if k in by else "", f"earned {money(inc[k])}" if k in inc else "") if x)
+        return f"👤 *Profiles · {m}*\n" + "\n".join(line(k) for k in sorted(set(by) | set(inc), key=lambda k: -(by.get(k, 0) + inc.get(k, 0)))) + \
+            f"\n*Spent {money(sum(by.values()))} · Earned {money(sum(inc.values()))}*"
     if cmd == "bills":
         rows, now = due_rows(7)
         if not rows: return "✅ Nothing due in the next 7 days."
@@ -553,7 +572,7 @@ You can change things by adding actions. Allowed actions:
 {{"type":"set_balance","account":exact name,"balance":number}}
 {{"type":"create_recurring","name":str,"amount":number,"account":exact name,"category":category id,"day":day of month 1-28}}  (a monthly bill the app books automatically)
 {{"type":"remember","note":fact or rule the user wants you to keep, e.g. "Pampers is always kids"}}
-Expense profile: each transaction has "for" (home/kids/me/wife/family/other); answer "how much on kids/home/wife/me" by summing amount_in_base by "for".  {{"type":"forget","note":exact note to drop}}
+Profiles: each transaction has "for" (home/kids/me/wife/family, or a profile the user created like car, business, mother); answer "how much on X" by summing amount_in_base by "for", for expenses and income.  {{"type":"forget","note":exact note to drop}}
 Currencies: accounts can hold any currency or coin (yen = JPY, dollars = USD, dirham = AED, riyal = SAR, USDT/BTC/ETH on Binance). Keep the user's units:
 "40,000 yen at home" = cash account currency JPY balance 40000 (NOT Rs 40000). If an existing account was opened in the wrong currency, use set_currency.
 Show foreign balances in their own currency plus ≈ value in {cur} (value_in_base). Totals use value_in_base.
@@ -605,7 +624,7 @@ def vault_data(accounts, debts):
     since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=1)).replace(day=1)  # this + last month
     names = {a["id"]: a.get("name") for a in accounts}
     row = lambda e, k: {"date": e.get("date"), "what": e.get("name") or e.get("source"), "amount_in_base": float(e.get("amount") or 0), **({"native": f"{e['native']} {e['cur']}"} if e.get("cur") else {}),
-                        "category": e.get("category"), "for": e.get("for") or FOR_OF.get(e.get("category"), "other") if k == "expense" else "", "account": names.get(e.get("accountId"), ""), "kind": k}
+                        "category": e.get("category"), "for": e.get("for") or (FOR_OF.get(e.get("category"), "other") if k == "expense" else "other"), "account": names.get(e.get("accountId"), ""), "kind": k}
     tx = sorted([row(e, "expense") for e in fs_since("expenses", str(since), False)] + [row(c, "income") for c in fs_since("credits", str(since), False)],
                 key=lambda r: str(r["date"]), reverse=True)[:400]  # ponytail: 2 months, 400 rows; add a date-range query when older statements are asked for
     bills, _ = due_rows(30)
