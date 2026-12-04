@@ -9,8 +9,14 @@ export const CATS = [
   { id: 'education', name: 'Education', color: '#a78bfa', icon: '📚' },
   { id: 'travel', name: 'Travel', color: '#f97316', icon: '✈️' },
   { id: 'groceries', name: 'Groceries', color: '#84cc16', icon: '🛒' },
+  { id: 'kids', name: 'Kids & Baby', color: '#f472b6', icon: '🍼' },
+  { id: 'household', name: 'Household', color: '#0ea5e9', icon: '🏠' },
+  { id: 'personal', name: 'Personal care', color: '#d946ef', icon: '🧴' },
   { id: 'other', name: 'Other', color: '#64748b', icon: '📦' },
 ]
+// Who an expense is for: the monthly expense profile.
+export const FOR = [{ v: 'home', l: '🏠 Home' }, { v: 'kids', l: '🧸 Kids' }, { v: 'me', l: '🧍 Me' }, { v: 'wife', l: '💐 Wife' }, { v: 'family', l: '👪 Family' }, { v: 'other', l: '📦 Other' }]
+export const forOf = (e) => e.for || ({ kids: 'kids', household: 'home', groceries: 'home', bills: 'home', fuel: 'me' })[e.category] || 'other'
 export const INCOME_CATS = [
   { id: 'salary', name: 'Salary', icon: '💼', color: '#10b981' },
   { id: 'freelance', name: 'Freelance', icon: '💻', color: '#14b8a6' },
@@ -98,8 +104,10 @@ export function health({ accounts, expenses, credits, budgets, debts }, now = to
 // Remembers the category last used for a payee name.
 export function categoryMemory(expenses) {
   const m = {}
-  for (const e of [...expenses].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))) if (e.name) m[String(e.name).trim().toLowerCase()] = e.category
-  return name => m[String(name || '').trim().toLowerCase()]
+  for (const e of [...expenses].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))) if (e.name) m[String(e.name).trim().toLowerCase()] = e
+  const f = name => m[String(name || '').trim().toLowerCase()]?.category
+  f.who = name => m[String(name || '').trim().toLowerCase()]?.for // last "for" you picked for this name
+  return f
 }
 
 // Payees seen in 3+ different months that are not set up as recurring: likely subscriptions/bills.

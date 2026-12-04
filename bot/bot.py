@@ -34,7 +34,9 @@ except Exception: print("bad BOT_TZ, using Asia/Karachi", flush=True); TZ = Zone
 
 DOCS = f"projects/{PROJECT}/databases/(default)/documents"
 FS = f"https://firestore.googleapis.com/v1/{DOCS}"
-CATS = ["food", "fuel", "bills", "shopping", "entertainment", "health", "education", "travel", "groceries", "other"]
+CATS = ["food", "fuel", "bills", "shopping", "entertainment", "health", "education", "travel", "groceries", "kids", "household", "personal", "other"]
+FOR = ["home", "kids", "me", "wife", "family", "other"]  # expense profile, same as the app
+FOR_OF = {"kids": "kids", "household": "home", "groceries": "home", "bills": "home", "fuel": "me", "personal": "me"}
 INCOME_CATS = ["salary", "freelance", "business", "rental", "gift", "investment", "other"]
 MAX_AMOUNT = float(E("MAX_AMOUNT", "5000000"))  # sanity cap per entry
 MEDIA_OK = ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav")
@@ -157,6 +159,15 @@ def acc_currencies():
     return {a["id"]: cur(a) for a in _accs[1]}
 
 
+def monthly_note(name, date):
+    """Spotted in 2+ earlier months and not a recurring rule yet -> suggest tracking it."""
+    n = str(name).strip().lower()
+    past = [e for e in history() if str(e.get("name", "")).strip().lower() == n and str(e.get("date", ""))[:7] < date[:7]]
+    if len({str(e.get("date"))[:7] for e in past}) < 2 or any(str(r.get("name", "")).strip().lower() == n for r in fs_list("recurring")): return ""
+    day = round(sum(int(str(e["date"])[8:10]) for e in past) / len(past))
+    return f"\n🔁 You pay *{name}* every month (~{day}th). Say *jin make {name} monthly* and I'll track it."
+
+
 def budget_note(cat):
     """'⚠️ Food: 85% of budget' once a category passes 80% this month; '' otherwise."""
     b = next((b for b in fs_list("budgets") if b.get("category") == cat and float(b.get("limit") or 0) > 0), None)
@@ -195,7 +206,11 @@ If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
 Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
 {{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
-Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","name":short merchant/description,"amount":number,
+For expenses also give "for": who it is for, one of {fors}: kids = diapers/Pampers, baby milk/formula, toys, school fees, kids' clothes (category kids, NOT shopping);
+home = groceries, rent, utilities, maid, household items; me = petrol, bike, mobile, my clothes; wife = her clothes, salon, her things; family = parents/relatives.
+Learned from this user's past entries (follow them; "name→category/for"): {learned}
+User's rules: {rules}
+Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","for":"","name":short merchant/description,"amount":number,
 "currency":ISO code of the amount if it is clearly not {base} (USD, JPY, USDT…) else "","date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
@@ -204,9 +219,29 @@ kind "ask" if it is a question, a request (open/rename an account, remember some
 kind "ignore" only if it has nothing to do with money; for a voice note, kind "ignore" unless the speaker says the word "jin"; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
 
 
-def ai_extract(text, media, mime, accounts, people=()):
+def history():
+    """Last ~3 months of expenses, once per message (learning + monthly detection)."""
+    if _hist[0] != _clock[0]:
+        since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=62)).replace(day=1)
+        try: _hist[:] = [_clock[0], fs_since("expenses", str(since), False)]
+        except Exception as e: print("history failed:", repr(e), flush=True); _hist[:] = [_clock[0], []]
+    return _hist[1]
+
+
+_hist = [None, []]
+
+
+def learned():
+    """'pampers→kids/kids; shell→fuel/me' from the newest entry per name: app edits teach the bot (≤40 names to keep prompts small)."""
+    seen = {}
+    for e in sorted(history(), key=lambda e: str(e.get("date", ""))):
+        if e.get("name"): seen[str(e["name"]).strip().lower()[:30]] = f"{e.get('category', 'other')}/{e.get('for') or FOR_OF.get(e.get('category'), 'other')}"
+    return "; ".join(f"{k}→{v}" for k, v in list(seen.items())[-40:]) or "none"
+
+
+def ai_extract(text, media, mime, accounts, people=(), rules=()):
     parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
-                                    cats=CATS, icats=INCOME_CATS, base=BASE, text=text or "(none)")}]
+                                    cats=CATS, icats=INCOME_CATS, base=BASE, fors=FOR, learned=learned(), rules=list(rules)[-15:] or "none", text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     return gemini_json(parts, 0)
 
@@ -326,7 +361,8 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     if tx["kind"] == "expense":
         col, sign = "expenses", -1
         cat = tx.get("category") if tx.get("category") in CATS else "other"
-        fields = {"name": tx.get("name") or "Expense", "amount": amt, "date": date, "accountId": acc["id"], "category": cat,
+        who = tx.get("for") if tx.get("for") in FOR else FOR_OF.get(cat, "other")
+        fields = {"name": tx.get("name") or "Expense", "amount": amt, "date": date, "accountId": acc["id"], "category": cat, "for": who,
                   "customCategoryName": "", "note": note, "tags": ["whatsapp"], "isRecurring": False, "frequency": "monthly", "createdAt": now}
     else:
         col, sign = "credits", 1
@@ -341,7 +377,7 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     icon = "🔴" if sign < 0 else "🟢"
     warn = "\n⚠️ Balance is now negative." if new_bal < 0 else ""
     if sign < 0:
-        try: warn += budget_note(cat)
+        try: warn += budget_note(cat) + monthly_note(fields["name"], date)
         except Exception as e: print("budget check failed:", repr(e), flush=True)
     return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {money(amt, cur(acc))}{fx}\n"
             f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {money(new_bal, cur(acc))}{warn}\n_Reply *undo* to remove._")
@@ -437,7 +473,7 @@ def command(sender, cmd):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, *5000 HBL to JazzCash*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
-                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin bills* · *jin undo*\n"
+                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin profile* · *jin bills* · *jin undo*\n"
                 "Or just ask: *jin how much did I spend on food this week?* · *jin open a NayaPay account* · *jin remember Ammi's loan is interest free*")
     if cmd == "balance":
         accs = fs_list("accounts")
@@ -461,6 +497,13 @@ def command(sender, cmd):
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
     if cmd == "statement": cmd = "month"
+    if cmd == "profile":
+        by, m = {}, dt.datetime.now(TZ).strftime("%Y-%m")
+        for e in fs_since("expenses", m + "-01"):
+            w = e.get("for") or FOR_OF.get(e.get("category"), "other"); by[w] = by.get(w, 0) + float(e.get("amount") or 0)
+        if not by: return "🧾 Nothing spent this month yet."
+        icons = {"home": "🏠", "kids": "🧸", "me": "🧍", "wife": "💐", "family": "👪", "other": "📦"}
+        return f"👤 *Expense profile · {m}*\n" + "\n".join(f"{icons.get(k, '•')} {k.title()}: {money(v)}" for k, v in sorted(by.items(), key=lambda x: -x[1])) + f"\n*Total: {money(sum(by.values()))}*"
     if cmd == "bills":
         rows, now = due_rows(7)
         if not rows: return "✅ Nothing due in the next 7 days."
@@ -508,7 +551,9 @@ You can change things by adding actions. Allowed actions:
 {{"type":"set_currency","account":exact name,"currency":ISO code or coin ticker,"balance":number in that currency (optional)}}
 {{"type":"rename_account","account":exact current name,"name":new name}}
 {{"type":"set_balance","account":exact name,"balance":number}}
-{{"type":"remember","note":fact the user wants you to keep}}  {{"type":"forget","note":exact note to drop}}
+{{"type":"create_recurring","name":str,"amount":number,"account":exact name,"category":category id,"day":day of month 1-28}}  (a monthly bill the app books automatically)
+{{"type":"remember","note":fact or rule the user wants you to keep, e.g. "Pampers is always kids"}}
+Expense profile: each transaction has "for" (home/kids/me/wife/family/other); answer "how much on kids/home/wife/me" by summing amount_in_base by "for".  {{"type":"forget","note":exact note to drop}}
 Currencies: accounts can hold any currency or coin (yen = JPY, dollars = USD, dirham = AED, riyal = SAR, USDT/BTC/ETH on Binance). Keep the user's units:
 "40,000 yen at home" = cash account currency JPY balance 40000 (NOT Rs 40000). If an existing account was opened in the wrong currency, use set_currency.
 Show foreign balances in their own currency plus ≈ value in {cur} (value_in_base). Totals use value_in_base.
@@ -560,7 +605,7 @@ def vault_data(accounts, debts):
     since = (dt.datetime.now(TZ).date().replace(day=1) - dt.timedelta(days=1)).replace(day=1)  # this + last month
     names = {a["id"]: a.get("name") for a in accounts}
     row = lambda e, k: {"date": e.get("date"), "what": e.get("name") or e.get("source"), "amount_in_base": float(e.get("amount") or 0), **({"native": f"{e['native']} {e['cur']}"} if e.get("cur") else {}),
-                        "category": e.get("category"), "account": names.get(e.get("accountId"), ""), "kind": k}
+                        "category": e.get("category"), "for": e.get("for") or FOR_OF.get(e.get("category"), "other") if k == "expense" else "", "account": names.get(e.get("accountId"), ""), "kind": k}
     tx = sorted([row(e, "expense") for e in fs_since("expenses", str(since), False)] + [row(c, "income") for c in fs_since("credits", str(since), False)],
                 key=lambda r: str(r["date"]), reverse=True)[:400]  # ponytail: 2 months, 400 rows; add a date-range query when older statements are asked for
     bills, _ = due_rows(30)
@@ -572,7 +617,7 @@ def vault_data(accounts, debts):
                        "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
 
 
-ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in)\b", re.I)
+ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in|monthly|recurring|track|har mahine|always|hamesha)\b", re.I)
 
 
 def do_actions(sender, acts, accounts):
@@ -602,6 +647,17 @@ def do_actions(sender, acts, accounts):
             done.append(f"✏️ Renamed {a.get('name')} → *{name}*")
         elif t == "set_balance" and str(x.get("account", "")).lower() in by and x.get("balance") not in (None, ""):
             pairs.append((by[str(x["account"]).lower()], to_amount(x.get("balance"))))
+        elif t == "create_recurring" and name and to_amount(x.get("amount")) > 0:
+            a = by.get(str(x.get("account", "")).lower()) or (accounts[0] if accounts else None)
+            if not a: continue
+            day = min(28, max(1, int(to_amount(x.get("day")) or dt.datetime.now(TZ).day)))
+            t0 = dt.datetime.now(TZ).date()
+            nxt = t0.replace(day=day) if t0.day < day else (t0.replace(day=1) + dt.timedelta(days=32)).replace(day=day)
+            c = x.get("category") if x.get("category") in CATS else "bills"
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_recurring/wa_{hashlib.sha1((sender + name.lower()).encode()).hexdigest()[:16]}", "fields": {k: enc(v) for k, v in {
+                "name": name, "amount": to_amount(x["amount"]), "accountId": a["id"], "type": "expense", "category": c, "frequency": "monthly", "anchorDay": day,
+                "nextDate": str(nxt), "note": "WhatsApp", "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}.items()}}}])
+            done.append(f"🔁 *{name}* tracked monthly · {money(to_amount(x['amount']), cur(a))} on the {day}th from {a.get('name')} (next {nxt:%d %b})")
         elif t == "remember" and x.get("note"): notes_add.append(str(x["note"])[:200])
         elif t == "forget" and x.get("note"): notes_drop.append(str(x["note"]))
     if pairs: done.append(apply_balances(sender, pairs))  # one call, so one undo puts them all back
@@ -626,7 +682,7 @@ def assistant(sender, text, accounts, debts):
 
 
 GUESS = (("debts", ("owe", "udhaar", "udhar", "debt", "lena", "dena")), ("today", ("today", "aaj")), ("balance", ("balance", "how much money", "kitne paise")),
-         ("month", ("statement", "month", "mahina", "this month")), ("bills", ("bill", "due")), ("help", ("help", "what can you")))
+         ("month", ("statement", "month", "mahina", "this month")), ("profile", ("profile", "kids", "wife", "bachon", "biwi")), ("bills", ("bill", "due")), ("help", ("help", "what can you")))
 
 
 def guess_command(text):
@@ -697,7 +753,7 @@ def handle(ev):
             asked = bool(GEMINI_KEY and text and not media and QUESTION_RE.search(text) and not re.search(r"\d", text))  # plain question: skip the extract call
             if GEMINI_KEY and not asked:
                 try:
-                    tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}))
+                    tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}), chat_state(sender)[1])
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
