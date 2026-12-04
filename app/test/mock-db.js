@@ -58,3 +58,4 @@ export async function snapshotNetWorth() {}
 export async function bumpTags() {}
 export const backupAll = d => JSON.stringify(d)
 export async function restoreAll() { return 0 }
+export const renameProfile = async (ids, to) => { for (const [c, i] of ids) await update(c, i, { for: to }); return ids.length }

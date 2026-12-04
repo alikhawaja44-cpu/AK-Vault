@@ -241,3 +241,10 @@ export function useRates(base, cryptoIds) {
   }, [base, ids]) // eslint-disable-line
   return rates
 }
+
+// Rename a profile, or merge it into another by giving that one's name. ids: entries currently in it.
+export async function renameProfile(ids, to) {
+  const ops = ids.map(([c, id]) => b => b.update(ref(c, id), { for: to }))
+  for (let i = 0; i < ops.length; i += 450) { const b = writeBatch(db); ops.slice(i, i + 450).forEach(f => f(b)); await b.commit() }
+  return ops.length
+}

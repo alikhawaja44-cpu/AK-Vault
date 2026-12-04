@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { useApp, Head, Field, Input, Select, Seg, SimpleForm, DeleteBtn } from './ui.jsx'
-import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum, FOR, forOf, FIAT, CRYPTO, symbolOf, perUnit } from './money.js'
+import { CATS, INCOME_CATS, ACCOUNT_TYPES, INV_TYPES, FREQS, today, num, categoryMemory, sum, profilesOf, profileKey, forOf, FIAT, CRYPTO, symbolOf, perUnit } from './money.js'
 
 const CUR_OPTS = [...FIAT.map(c => ({ v: c, l: `${symbolOf(c)} · ${c}` })), ...Object.keys(CRYPTO).map(c => ({ v: c, l: `🪙 ${c}` }))]
 import * as db from './db.js'
@@ -24,6 +24,8 @@ export function TxForm({ kind: k0 = 'expenses', item: shown, onClose }) {
   const [catTouched, setCatTouched] = useState(!!item)
   const [tag, setTag] = useState('')
   const guess = useMemo(() => categoryMemory(d.expenses), [d.expenses])
+  const profiles = useMemo(() => profilesOf(d.expenses, d.credits), [d.expenses, d.credits])
+  const who = exp ? forOf(v) : v.for || 'other'
   const names = useMemo(() => [...new Set((exp ? d.expenses.map(e => e.name) : d.credits.map(c => c.source)).filter(Boolean))].slice(-200), [exp, d.expenses, d.credits])
   const set = p => setV(x => ({ ...x, ...p }))
   const acc = d.accounts.find(a => a.id === v.accountId)
@@ -38,8 +40,8 @@ export function TxForm({ kind: k0 = 'expenses', item: shown, onClose }) {
     if (!v.accountId && !(item && !item.accountId)) return toast('Select an account', 'error')
     if (v.accountId && !acc) return toast('That account was deleted — pick another', 'error')
     const base = { amount: num(v.amount), date: v.date, accountId: v.accountId, note: v.note || '', tags: v.tags, isRecurring: !!item?.isRecurring, frequency: item?.frequency || 'monthly' }
-    const data = exp ? { ...base, name: String(v.name || '').trim(), category: v.category, for: forOf(v), customCategoryName: v.category === 'other' ? v.customCategoryName || '' : '' }
-      : { ...base, source: String(v.source || '').trim(), incomeCategory: v.incomeCategory, accountName: acc?.name || '' }
+    const data = exp ? { ...base, name: String(v.name || '').trim(), category: v.category, for: who, customCategoryName: v.category === 'other' ? v.customCategoryName || '' : '' }
+      : { ...base, source: String(v.source || '').trim(), incomeCategory: v.incomeCategory, for: who, accountName: acc?.name || '' }
     busy.current = true
     // New entries: don't wait for the server, so it works offline (Firestore syncs later). Edits need a live read.
     const saving = db.saveTx(kind, data, item)
@@ -58,7 +60,9 @@ export function TxForm({ kind: k0 = 'expenses', item: shown, onClose }) {
     <Field label={exp ? 'Paid to / for' : 'Source'}><Input list="names" required value={exp ? v.name : v.source} onChange={e => onName(e.target.value)} placeholder={exp ? 'e.g. Imtiaz, Petrol, Netflix' : 'e.g. Salary'} /></Field>
     <datalist id="names">{names.map(n => <option key={n} value={n} />)}</datalist>
     <Field label="Category" group>{exp ? <CatGrid list={CATS} value={v.category} onChange={c => { setCatTouched(true); set({ category: c }) }} /> : <CatGrid list={INCOME_CATS} value={v.incomeCategory} onChange={c => set({ incomeCategory: c })} />}</Field>
-    {exp && <Field label="For (expense profile)" group><div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{FOR.map(f => <button type="button" key={f.v} className={`chip ${forOf(v) === f.v ? 'on' : ''}`} aria-pressed={forOf(v) === f.v} onClick={() => set({ for: f.v })}>{f.l}</button>)}</div></Field>}
+    <Field label="Profile (who / what it's for)" group><div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>{profiles.map(f => <button type="button" key={f.v} className={`chip ${who === f.v ? 'on' : ''}`} aria-pressed={who === f.v} onClick={() => set({ for: f.v })}>{f.l}</button>)}
+      {!profiles.some(f => f.v === who) && <button type="button" className="chip on" aria-pressed>🏷️ {who}</button>}
+      <Input style={{ width: 130 }} placeholder="＋ New profile" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const k = profileKey(e.target.value); if (k) { set({ for: k }); e.target.value = '' } } }} onBlur={e => { const k = profileKey(e.target.value); if (k) { set({ for: k }); e.target.value = '' } }} /></div></Field>
     {exp && v.category === 'other' && <Field label="Custom category name"><Input list="ccats" value={v.customCategoryName} onChange={e => set({ customCategoryName: e.target.value })} /></Field>}
     <datalist id="ccats">{d.customcats.map(c => <option key={c.id} value={c.name} />)}</datalist>
     <div className="grid2">
@@ -233,3 +237,18 @@ export function GoalDepositForm({ goal, onClose }) {
 
 // Value of one unit of an account's currency in the base currency (1 when unknown).
 const perUnitOf = (a, d) => perUnit(a?.currency || d.base, d.base, d.rates) ?? 1
+
+// Rename or merge (type an existing profile's name): every entry moves, past months included.
+export function ProfileForm({ p, onClose }) {
+  const { d, toast } = useApp()
+  const ids = [...d.expenses.filter(e => forOf(e) === p.v).map(e => ['expenses', e.id]), ...d.credits.filter(c => (c.for || 'other') === p.v).map(c => ['credits', c.id])]
+  return <SimpleForm title={`${p.l} · ${ids.length} entries`} onClose={onClose} initial={{ to: p.v }}
+    fields={[{ k: 'to', label: `New name, or an existing one to merge into (${profilesOf(d.expenses, d.credits).map(x => x.v).filter(x => x !== p.v).join(', ')})`, required: true }]}
+    onSubmit={async v => {
+      const to = profileKey(v.to)
+      if (!to || to === p.v) throw new Error('Type a different name')
+      const into = profilesOf(d.expenses, d.credits).some(x => x.v === to)
+      if (!confirm(`${into ? 'Merge' : 'Rename'} “${p.v}” ${into ? 'into' : 'to'} “${to}”? ${ids.length} entries move.`)) throw new Error('Cancelled')
+      toast(`${await db.renameProfile(ids, to)} entries moved to ${to}`, 'success')
+    }} />
+}
