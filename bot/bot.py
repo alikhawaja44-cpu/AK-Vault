@@ -577,7 +577,7 @@ Currencies: accounts can hold any currency or coin (yen = JPY, dollars = USD, di
 "40,000 yen at home" = cash account currency JPY balance 40000 (NOT Rs 40000). If an existing account was opened in the wrong currency, use set_currency.
 Show foreign balances in their own currency plus ≈ value in {cur} (value_in_base). Totals use value_in_base.
 Bank/wallet names: NayaPay, SadaPay, JazzCash, Easypaisa, Raast = wallet; HBL, Meezan, UBL, MCB, Alfalah, Allied = bank.
-Only add an action when the user clearly asks for it. To delete an account or anything else not listed, say to do it in the app.
+Only add an action when the user clearly asks for it. To delete an account or anything else not listed, say to do it in the app (rename/merge a profile: Insights → Profiles → tap it).
 New expenses/income are recorded elsewhere: if they describe one, tell them to send it like *jin 1500 petrol HBL*.
 Return ONLY JSON: {{"reply":str,"actions":[...]}}
 NOTES the user taught you: {notes}

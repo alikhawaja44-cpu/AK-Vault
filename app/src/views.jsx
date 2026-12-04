@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip, PieChart, Pie, Cell, AreaChart, Area } from 'recharts'
 import { ArrowDownLeft, ArrowUpRight, Repeat, ArrowLeftRight, Search, Pencil, Pause, Play, MessageCircle } from 'lucide-react'
 import { useApp, Bar as Progress, Empty, Seg } from './ui.jsx'
-import { TxForm, SplitForm, TransferForm, AccountForm, AdjustForm, DebtForm, PayDebtForm, InvestmentForm, BudgetForm, RecurringForm, GoalForm, GoalDepositForm } from './forms.jsx'
+import { ProfileForm, TxForm, SplitForm, TransferForm, AccountForm, AdjustForm, DebtForm, PayDebtForm, InvestmentForm, BudgetForm, RecurringForm, GoalForm, GoalDepositForm } from './forms.jsx'
 import { CATS, INCOME_CATS, profilesOf, forOf, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd, symbolOf } from './money.js'
 import * as db from './db.js'
 
@@ -154,7 +154,7 @@ export function History({ initialTab = 'all' }) {
 }
 
 export function Insights() {
-  const { d, fmt } = useApp()
+  const { d, fmt, open } = useApp()
   const m = month(today()), pm = addMonths(m, -1)
   const h = health(d)
   const byMonth = Array.from({ length: 6 }, (_, i) => addMonths(m, i - 5)).map(k => ({ m: parseDay(k + '-01').toLocaleDateString(undefined, { month: 'short' }), Income: sum(d.credits.filter(c => month(c.date) === k)), Spent: sum(d.expenses.filter(e => month(e.date) === k)) }))
@@ -205,7 +205,7 @@ export function Insights() {
       const avg = sum([1, 2, 3].map(i => sum(d.expenses.filter(e => month(e.date) === addMonths(m, -i) && mine(e))))) / 3
       if (!now && !avg && !inc) return null
       const top = Object.entries(d.expenses.filter(e => month(e.date) === m && mine(e)).reduce((g, e) => (g[e.category] = (g[e.category] || 0) + num(e.amount), g), {})).sort((a, b) => b[1] - a[1]).slice(0, 3)
-      return <div key={f.v} className="item"><div className="grow"><div className="t">{f.l}</div><div className="mut">{top.map(([c, v]) => `${cat(c).icon} ${fmt(v)}`).join(' · ') || 'nothing yet'}</div></div>
+      return <div key={f.v} className="item" role="button" tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => open(<ProfileForm p={f} onClose={() => open(null)} />)} onKeyDown={e => e.key === 'Enter' && e.currentTarget.click()}><div className="grow"><div className="t">{f.l}</div><div className="mut">{top.map(([c, v]) => `${cat(c).icon} ${fmt(v)}`).join(' · ') || 'nothing yet'}</div></div>
         <div style={{ textAlign: 'right' }}><div className="num" style={{ fontWeight: 800 }}>{fmt(now)}</div>{inc > 0 && <div className="num in" style={{ fontWeight: 700 }}>+{fmt(inc)}</div>}{avg > 0 && <div className="mut">avg {fmt(avg)}/mo</div>}</div></div>
     })}</div>
     <h3>Where it went · this month</h3>

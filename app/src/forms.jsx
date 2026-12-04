@@ -237,3 +237,18 @@ export function GoalDepositForm({ goal, onClose }) {
 
 // Value of one unit of an account's currency in the base currency (1 when unknown).
 const perUnitOf = (a, d) => perUnit(a?.currency || d.base, d.base, d.rates) ?? 1
+
+// Rename or merge (type an existing profile's name): every entry moves, past months included.
+export function ProfileForm({ p, onClose }) {
+  const { d, toast } = useApp()
+  const ids = [...d.expenses.filter(e => forOf(e) === p.v).map(e => ['expenses', e.id]), ...d.credits.filter(c => (c.for || 'other') === p.v).map(c => ['credits', c.id])]
+  return <SimpleForm title={`${p.l} · ${ids.length} entries`} onClose={onClose} initial={{ to: p.v }}
+    fields={[{ k: 'to', label: `New name, or an existing one to merge into (${profilesOf(d.expenses, d.credits).map(x => x.v).filter(x => x !== p.v).join(', ')})`, required: true }]}
+    onSubmit={async v => {
+      const to = profileKey(v.to)
+      if (!to || to === p.v) throw new Error('Type a different name')
+      const into = profilesOf(d.expenses, d.credits).some(x => x.v === to)
+      if (!confirm(`${into ? 'Merge' : 'Rename'} “${p.v}” ${into ? 'into' : 'to'} “${to}”? ${ids.length} entries move.`)) throw new Error('Cancelled')
+      toast(`${await db.renameProfile(ids, to)} entries moved to ${to}`, 'success')
+    }} />
+}
