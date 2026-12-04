@@ -3,7 +3,7 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip, PieChart, Pie, Cell
 import { ArrowDownLeft, ArrowUpRight, Repeat, ArrowLeftRight, Search, Pencil, Pause, Play, MessageCircle } from 'lucide-react'
 import { useApp, Bar as Progress, Empty, Seg } from './ui.jsx'
 import { TxForm, SplitForm, TransferForm, AccountForm, AdjustForm, DebtForm, PayDebtForm, InvestmentForm, BudgetForm, RecurringForm, GoalForm, GoalDepositForm } from './forms.jsx'
-import { CATS, INCOME_CATS, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd, symbolOf } from './money.js'
+import { CATS, INCOME_CATS, FOR, forOf, cat, icat, sum, num, today, month, addMonths, parseDay, forecast, health, likelySubscriptions, occurrences, nextDate, zakat, ACCOUNT_TYPES, INV_TYPES, ymd, symbolOf } from './money.js'
 import * as db from './db.js'
 
 const tip = { contentStyle: { background: 'rgb(var(--card))', border: '1px solid rgba(var(--text),.1)', borderRadius: 12, fontSize: 12 }, itemStyle: { color: 'rgb(var(--text))' } }
@@ -198,6 +198,15 @@ export function Insights() {
       {Array.from({ length: pad }, (_, i) => <div key={'p' + i} />)}
       {Array.from({ length: daysIn }, (_, i) => { const k = `${m}-${String(i + 1).padStart(2, '0')}`, v = daily[k] || 0; return <div key={k} title={`${k}: ${fmt(v)}`} style={{ background: v ? `rgba(244,63,94,${.15 + .7 * v / maxDay})` : 'rgba(var(--text),.04)' }}>{i + 1}</div> })}</div></div>
 
+    <h3>Expense profile · this month</h3>
+    <div className="card">{FOR.map(f => {
+      const mine = e => forOf(e) === f.v, now = sum(d.expenses.filter(e => month(e.date) === m && mine(e)))
+      const avg = sum([1, 2, 3].map(i => sum(d.expenses.filter(e => month(e.date) === addMonths(m, -i) && mine(e))))) / 3
+      if (!now && !avg) return null
+      const top = Object.entries(d.expenses.filter(e => month(e.date) === m && mine(e)).reduce((g, e) => (g[e.category] = (g[e.category] || 0) + num(e.amount), g), {})).sort((a, b) => b[1] - a[1]).slice(0, 3)
+      return <div key={f.v} className="item"><div className="grow"><div className="t">{f.l}</div><div className="mut">{top.map(([c, v]) => `${cat(c).icon} ${fmt(v)}`).join(' · ') || 'nothing yet'}</div></div>
+        <div style={{ textAlign: 'right' }}><div className="num" style={{ fontWeight: 800 }}>{fmt(now)}</div>{avg > 0 && <div className="mut">avg {fmt(avg)}/mo</div>}</div></div>
+    })}</div>
     <h3>Where it went · this month</h3>
     {cats.length ? <div className="card row" style={{ alignItems: 'flex-start' }}>
       <div style={{ width: 130, height: 130, flex: 'none' }}><ResponsiveContainer><PieChart><Pie data={cats} dataKey="value" innerRadius={38} outerRadius={60} paddingAngle={2} stroke="none">{cats.map(c => <Cell key={c.id} fill={c.color} />)}</Pie></PieChart></ResponsiveContainer></div>

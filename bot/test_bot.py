@@ -283,4 +283,19 @@ assert "100 USDT → Rs 28,000" in out, out
 bot.fs_list = lambda c: [{"id": "y", "name": "Home Cash", "balance": 40000, "currency": "JPY"}, {"id": "h", "name": "HBL", "balance": 1000}] if c == "accounts" else []
 b = bot.command("x", "balance"); assert "¥ 40,000 ≈ Rs 68,966" in b and "Total: Rs 69,966" in b, b
 assert bot.ACTION_RE.search("Home Cash should be in yen")
+# --- profiles + monthly ---
+bot.fs_list = lambda c: []
+bot._hist[:] = [bot._clock[0], [{"name": "Pampers", "category": "kids", "for": "kids", "date": "2026-10-05"}, {"name": "Netflix", "category": "entertainment", "date": "2026-10-03"},
+                                {"name": "Netflix", "category": "entertainment", "date": "2026-11-04"}]]
+assert "pampers→kids/kids" in bot.learned()
+assert "every month (~4th)" in bot.monthly_note("Netflix", "2026-12-04") and bot.monthly_note("Pampers", "2026-12-04") == ""
+calls.clear(); out = bot.record("923001234567", "P1", {"kind": "expense", "amount": 3200, "name": "Pampers", "category": "kids", "for": "kids", "account": "HBL"}, [{"id": "h", "name": "HBL", "balance": 9000}])
+f = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]["fields"]
+assert f["for"] == {"stringValue": "kids"} and f["category"] == {"stringValue": "kids"}
+calls.clear(); out = bot.do_actions("923001234567", [{"type": "create_recurring", "name": "Netflix", "amount": 1100, "account": "HBL", "category": "entertainment", "day": 4}], [{"id": "h", "name": "HBL"}])[0][0]
+assert "tracked monthly" in out and "4th" in out, out
+w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]
+assert "ak_vault_recurring/wa_" in w["name"] and w["fields"]["anchorDay"] in ({"integerValue": "4"}, {"doubleValue": 4.0}), w["fields"].get("anchorDay")
+bot.fs_since = lambda *a, **k: [{"amount": 3200, "for": "kids"}, {"amount": 500, "category": "fuel"}]
+p = bot.command("x", "profile"); assert "Kids: Rs 3,200" in p and "Me: Rs 500" in p, p
 print("all checks passed")
