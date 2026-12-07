@@ -212,7 +212,10 @@ Defaults: kids = diapers/Pampers, baby milk/formula, toys, school fees, kids' cl
 home = groceries, rent, utilities, maid, household items; me = petrol, bike, mobile, my clothes, my salary; wife = her clothes, salon, her things; family = parents/relatives.
 Learned from this user's past entries (follow them; "name→category/for"): {learned}
 User's rules: {rules}
-Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","for":"","name":short merchant/description,"amount":number,
+The user may call a profile a "category" or "folder" (e.g. "make a V category and put it there, all credit/debit of V go there"): that is "for" (here "v"), for money in AND out.
+If the text also gives a standing instruction for future entries, put it in "rule" in plain words with the concrete payee/sender so it can be applied later
+(e.g. "Payments from or to Hamza Ali go to profile v"); otherwise "rule":"".
+Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","for":"","rule":"","name":short merchant/description,"amount":number,
 "currency":ISO code of the amount if it is clearly not {base} (USD, JPY, USDT…) else "","date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
 "lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
@@ -715,6 +718,21 @@ def reply(number, text):
     http("POST", f"{AKWA_URL}/api/v1/message/{AKWA_INSTANCE}/text", {"number": number, "text": text}, {"apikey": AKWA_KEY})
 
 
+def quoted_media(chat, msg_id):
+    """The replied-to message, if AK WA stored media for it (recent chat history)."""
+    try:
+        rows = http("GET", f"{AKWA_URL}/api/v1/chat/{AKWA_INSTANCE}/messages?chat={urllib.parse.quote(chat)}&limit=50", headers={"apikey": AKWA_KEY}, timeout=8)
+        return next((m for m in (rows if isinstance(rows, list) else rows.get("messages", [])) if m.get("id") == msg_id and m.get("mediaUrl")), None)
+    except Exception as e:
+        print("quoted lookup failed:", repr(e), flush=True)
+
+
+def add_rule(sender, rule):
+    hist, notes, ok = chat_state(sender)
+    if ok and rule not in notes:
+        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {"h": enc(json.dumps(hist)), "notes": enc(json.dumps((notes + [rule])[-30:]))}}}])
+
+
 def say(to, text):
     """Reply after the entry is saved: a failed reply must not claim the save failed."""
     try: reply(to, text)
@@ -750,6 +768,11 @@ def handle(ev):
                                                     "fields": {"at": enc(time.time()), "expireAt": {"timestampValue": dt.datetime.fromtimestamp(time.time() + 86400 * 7, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}}, "currentDocument": {"exists": False}}]):
         return
     try:
+        if d.get("quotedId") and not d.get("mediaUrl"):  # "jin …" sent as a reply to a screenshot: read that screenshot with this text
+            q = quoted_media(d.get("chat") or "", d["quotedId"])
+            if q: d = {**d, "mediaUrl": q["mediaUrl"], "mimetype": {"image": "image/jpeg", "audio": "audio/ogg", "document": "application/pdf"}.get(q.get("type"), "image/jpeg")}
+            elif not re.search(r"\d", text):
+                return say(to, "📎 I can't open that older message. Forward the screenshot again with *jin* and your note in the caption.")
         out = command(sender, text.lower().strip(" ?!.")) if text and not d.get("mediaUrl") else None
         if out is None and SET_RE.match(text) and not d.get("mediaUrl"):
             out = apply_balances(sender, parse_balances(text, fs_list("accounts")))  # None ("set up a NayaPay account", "balance of HBL?") -> assistant
@@ -790,6 +813,10 @@ def handle(ev):
                     return say(to, apply_balances(sender, pairs))
                 items = [quick_parse(text) or {}]
             sb = [x for x in items if x.get("kind") == "set_balances"] if not media else []  # a forwarded document can't rewrite balances
+            rules_saved = []
+            for r in {str(x.get("rule") or "").strip()[:200] for x in items} - {""}:  # standing instruction ("all V payments go to V") -> remembered
+                try: add_rule(sender, r); rules_saved.append(r)
+                except Exception as e: print("rule save failed:", repr(e), flush=True)
             items = [x for x in items if x.get("kind") not in ("set_balances", "ignore")] or ([] if mime.startswith("audio") else [{}])  # voice without "jin": stay quiet
             if sb:
                 by = {str(a.get("name", "")).lower(): a for a in accounts}
@@ -806,7 +833,7 @@ def handle(ev):
                     print("record failed:", repr(e), flush=True)
                     res.append(f"⚠️ Item {i + 1} ({x.get('name') or 'entry'}) couldn't be saved. Send just that one again." if len(items) > 1 else None)
                     if len(items) == 1: raise
-            out = "\n\n".join(filter(None, res))
+            out = "\n\n".join(filter(None, res + [f"📌 Remembered: {r}" for r in rules_saved]))
         if out: say(to, out)
     except Exception as e:
         print("error:", repr(e), flush=True)

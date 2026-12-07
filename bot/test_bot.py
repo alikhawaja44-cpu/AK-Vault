@@ -304,4 +304,25 @@ bot._hist[:] = [bot._clock[0], [{"name": "Oil change", "for": "car"}, {"name": "
 assert bot.profiles()[:5] == bot.FOR[:5] and "car" in bot.profiles()
 calls.clear(); bot.record("923001234567", "P2", {"kind": "income", "amount": 5000, "name": "Uber", "for": "Car", "account": "HBL"}, [{"id": "h", "name": "HBL", "balance": 0}])
 f = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"][0]["update"]["fields"]; assert f["for"] == {"stringValue": "car"}
+# --- reply to a screenshot ---
+bot.GEMINI_KEY = "x"; seen = {}
+bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: calls.append((m, u, b)) or ([{"id": "IMG1", "type": "image", "mediaUrl": "/media/vault/img.jpg"}] if "/chat/" in u else {})
+class R:
+    headers = {}
+    def __init__(s, *a, **k): pass
+    def read(s, n): return b"jpegbytes"
+    def __enter__(s): return s
+    def __exit__(s, *a): pass
+_uo = bot.urllib.request.urlopen; bot.urllib.request.urlopen = lambda *a, **k: R()
+bot.ai_extract = lambda text, media, *a, **k: seen.update(text=text, media=media) or [{"kind": "income", "amount": 100000, "name": "Hamza Ali", "for": "v", "account": "HBL", "rule": "Money from or to Hamza Ali goes to profile v"}]
+bot.fs_list = lambda c: [{"id": "h", "name": "HBL", "balance": 0}] if c == "accounts" else []
+bot.chat_state = lambda s: ([], [], True)
+out = []; bot.reply = lambda n, m: out.append(m)
+bot.handle({**msg, "data": {**msg["data"], "id": "Q1", "text": "Jin make a new category and name it V category and put it there", "quotedId": "IMG1"}})
+assert seen["media"] == b"jpegbytes" and "V category" in seen["text"], seen
+assert "Remembered: Money from or to Hamza Ali" in out[-1] and "100,000" in out[-1], out
+saved = [b for m, u, b in calls if isinstance(b, dict) and "writes" in b and "ak_vault_credits" in json.dumps(b)]
+cw = [w for w in saved[-1]["writes"] if "ak_vault_credits" in w.get("update", {}).get("name", "")]
+assert cw and cw[0]["update"]["fields"]["for"] == {"stringValue": "v"}, saved
+bot.urllib.request.urlopen = _uo; bot.GEMINI_KEY = ""
 print("all checks passed")
