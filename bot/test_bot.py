@@ -325,4 +325,17 @@ saved = [b for m, u, b in calls if isinstance(b, dict) and "writes" in b and "ak
 cw = [w for w in saved[-1]["writes"] if "ak_vault_credits" in w.get("update", {}).get("name", "")]
 assert cw and cw[0]["update"]["fields"]["for"] == {"stringValue": "v"}, saved
 bot.urllib.request.urlopen = _uo; bot.GEMINI_KEY = ""
+# --- V profile: list + move ---
+bot._hist[:] = [bot._clock[0], [{"id": "c1", "name": "Hamza Ali", "amount": 100000, "date": "2026-12-07", "for": "v", "income": True},
+                                {"id": "e1", "name": "V supplier", "amount": 30000, "date": "2026-12-06", "for": "v", "category": "other"},
+                                {"id": "e2", "name": "Hamza Ali", "amount": 5000, "date": "2026-11-02", "category": "other"}]]
+_c = bot._clock[0]; bot.history = lambda: bot._hist[1]
+for q in ("v", "tell me the entries of v category", "show v entries", "v profile"):
+    r = bot.command("x", q); assert r and "In: Rs 100,000" in r and "Out: Rs 30,000" in r and "Net: Rs 70,000" in r, (q, r)
+assert bot.command("x", "1500 petrol hbl") is None
+calls.clear(); r = bot.do_actions("923001234567", [{"type": "set_profile", "match": "hamza", "profile": "V"}], [])[0][0]
+assert "Moved 2 entries" in r, r
+w = next(b for m, u, b in calls if isinstance(b, dict) and "writes" in b)["writes"]
+assert {x["update"]["name"].split("/")[-2] for x in w} == {"ak_vault_credits", "ak_vault_expenses"} and w[0]["updateMask"] == {"fieldPaths": ["for"]}
+assert bot.ACTION_RE.search("put hamza payment in V")
 print("all checks passed")

@@ -19,7 +19,7 @@ export function TxRow({ t, onClick, extra }) {
     <div className="ico" style={{ background: exp ? c.color + '1f' : 'rgba(16,185,129,.12)' }}>{c.icon}</div>
     <div className="grow">
       <div className="t">{tr ? `${acc(t.from)} → ${acc(t.to)}` : exp ? t.name : t.source}</div>
-      <div className="mut">{exp && t.category === 'other' && t.customCategoryName ? t.customCategoryName : c.name}{!tr && ` · ${acc(t.accountId)}`}
+      <div className="mut">{exp && t.category === 'other' && t.customCategoryName ? t.customCategoryName : c.name}{!tr && ` · ${acc(t.accountId)}`}{!tr && t.for && !['home', 'kids', 'me', 'wife', 'family', 'other'].includes(t.for) && ` · 🏷️ ${t.for}`}
         {t.tags?.includes('whatsapp') && <MessageCircle size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}{t.isRecurring && <Repeat size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}</div>
       {extra}
     </div>
@@ -29,6 +29,7 @@ export function TxRow({ t, onClick, extra }) {
 
 export function Home({ go }) {
   const { d, fmt, open } = useApp()
+  const [allAcc, setAllAcc] = useState(false)
   const m = month(today())
   const mExp = sum(d.expenses.filter(e => month(e.date) === m)), mInc = sum(d.credits.filter(c => month(c.date) === m))
   const liquid = sum(d.accounts, a => a.value)
@@ -53,6 +54,8 @@ export function Home({ go }) {
         <button style={{ textAlign: 'left' }} onClick={() => go('history', 'credits')}><div className="mut"><ArrowDownLeft size={12} /> Income this month</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(mInc)}</div></button>
         <button style={{ textAlign: 'left' }} onClick={() => go('history', 'expenses')}><div className="mut"><ArrowUpRight size={12} /> Spent this month</div><div className="num out" style={{ fontWeight: 800 }}>{fmt(mExp)}</div></button>
       </div>
+      <div className="row between mut" style={{ marginTop: 10, fontSize: 13 }}><span>Left this month: <b className={`num ${mInc - mExp < 0 ? 'out' : 'in'}`}>{fmt(mInc - mExp)}</b></span>
+        <span>In 30 days: <b className="num">{fmt(forecast(d, 30))}</b></span></div>
     </div>
     <div className="grid4" style={{ marginTop: 10 }}>
       {[['💸', 'Expense', () => open(<TxForm onClose={() => open(null)} />)], ['💰', 'Income', () => open(<TxForm kind="credits" onClose={() => open(null)} />)],
@@ -60,6 +63,17 @@ export function Home({ go }) {
         <button key={l} className="quick" onClick={f}><span>{i}</span>{l}</button>)}
     </div>
 
+    {upcoming.length > 0 && <><h3>Coming up · 7 days</h3><div className="card">{upcoming.slice(0, 6).map((u, i) => <div key={i} className="item">
+      <div className="ico">{u.overdue ? '⚠️' : u.income ? '📥' : '📅'}</div>
+      <div className="grow"><div className="t">{u.name}</div><div className={`mut ${u.overdue ? 'out' : ''}`}>{u.overdue ? 'Overdue · ' : ''}{dayLabel(u.date)}</div></div>
+      <div className={`num ${u.income ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(u.amount)}</div></div>)}</div></>}
+
+    <h3 className="row between"><span>Accounts</span><button className="chip" onClick={() => go('wealth', 'accounts')}>Manage</button></h3>
+    <div className="card">{[...d.accounts].sort((a, b) => num(b.value) - num(a.value)).slice(0, allAcc ? 99 : 5).map(a => <button key={a.id} className="item" onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>
+      <div className="ico" style={{ background: (a.color?.startsWith('#') ? a.color : '#14b8a6') + '22' }}>{accIcon(a.type)}</div>
+      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 && num(a.value) > 0 ? num(a.value) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
+      <div style={{ textAlign: 'right' }}><div className={`num ${num(a.balance) < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(a.value)}</div><Native a={a} /></div></button>)}
+      {d.accounts.length > 5 && <button className="btn ghost full sm" style={{ marginTop: 6 }} onClick={() => setAllAcc(!allAcc)}>{allAcc ? 'Show less' : `All ${d.accounts.length} accounts`}</button>}</div>
     <div className="grid2" style={{ marginTop: 10 }}>
       <button className="card" style={{ textAlign: 'left', marginTop: 0 }} onClick={() => go('wealth', 'debts')}><div className="mut">🤝 Owed to me</div><div className="num in" style={{ fontWeight: 800, fontSize: 18 }}>{fmt(owedToMe)}</div></button>
       <button className="card" style={{ textAlign: 'left', marginTop: 0 }} onClick={() => go('wealth', 'debts')}><div className="mut">💸 I owe</div><div className="num out" style={{ fontWeight: 800, fontSize: 18 }}>{fmt(iOwe)}</div></button>
@@ -70,22 +84,12 @@ export function Home({ go }) {
         <div className="grow"><div className="t">{p.name}</div><div className={`mut ${p.overdue ? 'out' : ''}`}>{p.net >= 0 ? 'Owes you' : 'You owe'}{p.overdue ? ' · overdue' : ''}{p.n > 1 ? ` · ${p.n} records` : ''}</div></div>
         <div className={`num ${p.net >= 0 ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(Math.abs(p.net))}</div></button>)}</div></>}
 
-    <h3>Accounts</h3>
-    <div className="card">{d.accounts.map(a => <button key={a.id} className="item" onClick={() => open(<AdjustForm account={a} onClose={() => open(null)} />)}>
-      <div className="ico" style={{ background: (a.color?.startsWith('#') ? a.color : '#14b8a6') + '22' }}>{accIcon(a.type)}</div>
-      <div className="grow"><div className="t">{a.name}</div><Progress pct={liquid > 0 && num(a.value) > 0 ? num(a.value) / liquid * 100 : 0} color={a.color?.startsWith('#') ? a.color : undefined} /></div>
-      <div style={{ textAlign: 'right' }}><div className={`num ${num(a.balance) < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(a.value)}</div><Native a={a} /></div></button>)}</div>
-
-    {upcoming.length > 0 && <><h3>Next 7 days</h3><div className="card">{upcoming.slice(0, 6).map((u, i) => <div key={i} className="item">
-      <div className="ico">{u.overdue ? '⚠️' : u.income ? '📥' : '📅'}</div>
-      <div className="grow"><div className="t">{u.name}</div><div className={`mut ${u.overdue ? 'out' : ''}`}>{u.overdue ? 'Overdue · ' : ''}{dayLabel(u.date)}</div></div>
-      <div className={`num ${u.income ? 'in' : 'out'}`} style={{ fontWeight: 800 }}>{fmt(u.amount)}</div></div>)}</div></>}
-
-    <h3>Cash-flow forecast</h3>
-    <div className="card"><div className="grid4" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>{[30, 60, 90].map(n => { const f = forecast(d, n); return <div key={n}>
-      <div className="mut">In {n} days</div><div className={`num ${f < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(f)}</div></div> })}</div>
-      <p className="mut" style={{ marginTop: 8 }}>Your balances + scheduled recurring + your average daily spending (last 60 days).</p></div>
-
+    {(() => { // profiles at a glance (full view: Insights)
+      const ps = profilesOf(d.expenses, d.credits).map(p => ({ ...p, v2: sum(d.expenses.filter(e => month(e.date) === m && forOf(e) === p.v)) })).filter(p => p.v2 > 0).sort((a, b) => b.v2 - a.v2)
+      return ps.length > 0 && <><h3 className="row between"><span>Spending by profile</span><button className="chip" onClick={() => go('insights')}>Details</button></h3>
+        <div className="card">{ps.slice(0, 6).map(p => <div key={p.v} style={{ padding: '6px 0' }}><div className="row between"><span>{p.l}</span><span className="num" style={{ fontWeight: 700 }}>{fmt(p.v2)}</span></div>
+          <Progress pct={mExp ? p.v2 / mExp * 100 : 0} /></div>)}</div></>
+    })()}
     {budgets.length > 0 && <><h3>Budgets</h3><div className="card">{budgets.map(b => <div key={b.id} style={{ padding: '8px 0' }}>
       <div className="row between"><span>{cat(b.category).icon} {cat(b.category).name}</span><span className="num mut">{fmt(b.used)} / {fmt(b.limit)}</span></div>
       <Progress pct={b.used / b.limit * 100} color={b.used > b.limit ? 'var(--out)' : b.used / b.limit > .8 ? '#f59e0b' : undefined} /></div>)}</div></>}
@@ -100,7 +104,7 @@ export function History({ initialTab = 'all' }) {
   const { d, fmt, open, toast } = useApp()
   const [tab, setTabS] = useState(initialTab), [limit, setLimit] = useState(60)
   const setTab = t => { setTabS(t); setCatF(''); setLimit(60) }
-  const [q, setQ] = useState(''), [catF, setCatF] = useState(''), [accF, setAccF] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState('')
+  const [q, setQ] = useState(''), [catF, setCatF] = useState(''), [profF, setProfF] = useState(''), [accF, setAccF] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState('')
   const [sort, setSort] = useState('date'), [dir, setDir] = useState(-1), [sel, setSel] = useState(null)
   const all = useMemo(() => [
     ...(tab === 'all' || tab === 'expenses' ? d.expenses.map(x => ({ ...x, _k: 'expenses' })) : []),
@@ -109,7 +113,7 @@ export function History({ initialTab = 'all' }) {
   ], [tab, d.expenses, d.credits, d.transfers])
   const list = all.filter(t => {
     const text = `${t.name || ''} ${t.source || ''} ${t.note || ''} ${(t.tags || []).join(' ')} ${t.customCategoryName || ''} ${t._k === 'expenses' ? cat(t.category).name : t._k === 'credits' ? icat(t.incomeCategory).name : ''}`.toLowerCase()
-    return (!q || text.includes(q.toLowerCase())) && (!catF || t.category === catF || t.incomeCategory === catF) && (!accF || t.accountId === accF || t.from === accF || t.to === accF)
+    return (!q || text.includes(q.toLowerCase())) && (!catF || t.category === catF || t.incomeCategory === catF) && (!accF || t.accountId === accF || t.from === accF || t.to === accF) && (!profF || t._k !== 'transfers' && (t._k === 'expenses' ? forOf(t) : t.for || 'other') === profF)
       && (!from || t.date >= from) && (!to || t.date <= to)
   }).sort((a, b) => dir * (sort === 'amount' ? num(a.amount) - num(b.amount) : sort === 'name' ? String(a.name || a.source || '').localeCompare(String(b.name || b.source || '')) : (a.date + (a.createdAt || '')).localeCompare(b.date + (b.createdAt || ''))))
   const inc = sum(list.filter(t => t._k === 'credits')), exp = sum(list.filter(t => t._k === 'expenses'))
@@ -139,7 +143,8 @@ export function History({ initialTab = 'all' }) {
     </div>
     <div className="row between" style={{ marginTop: 10 }}>
       <div className="row" style={{ gap: 6 }}>{['date', 'amount', 'name'].map(s => <button key={s} className={`chip ${sort === s ? 'on' : ''}`} onClick={() => sort === s ? setDir(-dir) : setSort(s)}>{s}{sort === s ? (dir < 0 ? ' ↓' : ' ↑') : ''}</button>)}</div>
-      {(q || catF || accF || from || to) && <button className="chip" onClick={() => { setQ(''); setCatF(''); setAccF(''); setFrom(''); setTo('') }}>Clear</button>}
+      <select className="inp" value={profF} onChange={e => setProfF(e.target.value)} aria-label="Profile"><option value="">All profiles</option>{profilesOf(d.expenses, d.credits).map(p => <option key={p.v} value={p.v}>{p.l}</option>)}</select>
+      {(q || catF || accF || profF || from || to) && <button className="chip" onClick={() => { setQ(''); setCatF(''); setAccF(''); setProfF(''); setFrom(''); setTo('') }}>Clear</button>}
     </div>
     {tab !== 'transfers' && <div className="card" style={{ marginTop: 10 }}><div className="grid4" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
       <div><div className="mut">Income</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(inc)}</div></div>
@@ -189,6 +194,10 @@ export function Insights() {
     <h3>Smart tips</h3>
     <div className="card">{tips.length ? tips.map(([i, t], k) => <div key={k} className="item"><div className="ico">{i}</div><div className="grow sub">{t}</div></div>) : <p className="sub">Add a few entries and tips will appear.</p>}</div>
 
+    <h3>Cash-flow forecast</h3>
+    <div className="card"><div className="grid4" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>{[30, 60, 90].map(n => { const f = forecast(d, n); return <div key={n}>
+      <div className="mut">In {n} days</div><div className={`num ${f < 0 ? 'out' : ''}`} style={{ fontWeight: 800 }}>{fmt(f)}</div></div> })}</div>
+      <p className="mut" style={{ marginTop: 8 }}>Balances + scheduled recurring + your average daily spending (last 60 days).</p></div>
     <h3>6 months</h3>
     <div className="card" style={{ height: 210 }}><ResponsiveContainer><BarChart data={byMonth}><XAxis dataKey="m" axisLine={false} tickLine={false} tick={{ fill: 'rgba(var(--text),.5)', fontSize: 11 }} /><Tooltip {...tip} formatter={v => fmt(v)} cursor={{ fill: 'rgba(var(--text),.04)' }} />
       <Bar dataKey="Income" fill="#10b981" radius={[6, 6, 0, 0]} /><Bar dataKey="Spent" fill="#f43f5e" radius={[6, 6, 0, 0]} /></BarChart></ResponsiveContainer></div>
@@ -272,7 +281,7 @@ export function Wealth({ initial = 'debts' }) {
       <div className="card"><div className="mut">Owed to me</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'owes_me' && !x.settled)))}</div></div>
       <div className="card" style={{ marginTop: 0 }}><div className="mut">I owe</div><div className="num out" style={{ fontWeight: 800 }}>{fmt(sum(d.debts.filter(x => x.type === 'i_owe' && !x.settled)))}</div></div>
     </div>
-    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'debts', l: 'Debts' }, { v: 'accounts', l: 'Accounts' }, { v: 'investments', l: 'Invest' }, { v: 'zakat', l: 'Zakat' }]} /></div>
+    <div style={{ marginTop: 12 }}><Seg value={tab} onChange={setTab} options={[{ v: 'accounts', l: 'Accounts' }, { v: 'debts', l: 'Debts' }, { v: 'investments', l: 'Invest' }, { v: 'zakat', l: 'Zakat' }]} /></div>
     {tab === 'accounts' && <>
       <button className="btn full" style={{ margin: '12px 0' }} onClick={() => open(<AccountForm onClose={() => open(null)} />)}>Add account</button>
       <div className="card">{d.accounts.map(a => <div key={a.id} className="item"><div className="ico">{accIcon(a.type)}</div>

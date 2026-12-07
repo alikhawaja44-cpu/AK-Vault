@@ -248,6 +248,16 @@ def profiles():
     return FOR + sorted((k for k in n if k and k not in FOR), key=lambda k: -n[k])
 
 
+def profile_entries(p):
+    """Every entry in profile p over ~3 months: money in, money out, net."""
+    rows = sorted((e for e in history() if (e.get("for") or ("other" if e.get("income") else FOR_OF.get(e.get("category"), "other"))) == p), key=lambda e: str(e.get("date", "")), reverse=True)
+    if not rows: return f"🏷️ *{p.title()}*: no entries in the last 3 months."
+    inn = sum(float(e.get("amount") or 0) for e in rows if e.get("income")); out = sum(float(e.get("amount") or 0) for e in rows if not e.get("income"))
+    lines = "\n".join(f"{'🟢 +' if e.get('income') else '🔴 −'}{money(e.get('amount'))} · {e.get('name') or 'Entry'} · {str(e.get('date', ''))[5:]}" for e in rows[:25])
+    return f"🏷️ *{p.title()} profile* (3 months)\n{lines}" + (f"\n… and {len(rows) - 25} more" if len(rows) > 25 else "") + \
+        f"\n\n📥 In: {money(inn)} · 📤 Out: {money(out)}\n*Net: {money(inn - out)}*"
+
+
 def learned():
     """'pampers→kids/kids; shell→fuel/me' from the newest entry per name: app edits teach the bot (≤40 names to keep prompts small)."""
     seen = {}
@@ -514,6 +524,9 @@ def command(sender, cmd):
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
     if cmd == "statement": cmd = "month"
+    m_ = re.fullmatch(r"(?:show |list |tell me |give me )?(?:the |my |all )?(?:entries |transactions )?(?:of |in |for )?(?:the )?([\w ]{1,20}?)(?: category| profile| folder| entries)?", cmd)
+    if m_ and not re.search(r"\d", cmd) and len(cmd.split()) <= 8 and profile_key(m_.group(1)) in set(profiles()) - {"other"} and cmd not in ("help", "balance", "today", "month", "bills", "debts", "owe", "undo", "profile"):
+        return profile_entries(profile_key(m_.group(1)))
     if cmd == "profile":
         by, m = {}, dt.datetime.now(TZ).strftime("%Y-%m")
         inc = {}
@@ -574,7 +587,9 @@ You can change things by adding actions. Allowed actions:
 {{"type":"rename_account","account":exact current name,"name":new name}}
 {{"type":"set_balance","account":exact name,"balance":number}}
 {{"type":"create_recurring","name":str,"amount":number,"account":exact name,"category":category id,"day":day of month 1-28}}  (a monthly bill the app books automatically)
+{{"type":"set_profile","match":payee or name text of past entries,"profile":short name,"date":"YYYY-MM-DD" optional}}  (tag existing entries, e.g. "put Hamza Ali's payment in V")
 {{"type":"remember","note":fact or rule the user wants you to keep, e.g. "Pampers is always kids"}}
+"Category", "folder" and "tag" from the user usually mean a profile. A profile is a tag: entries stay income or expense; listing a profile shows both.
 Profiles: each transaction has "for" (home/kids/me/wife/family, or a profile the user created like car, business, mother); answer "how much on X" by summing amount_in_base by "for", for expenses and income.  {{"type":"forget","note":exact note to drop}}
 Currencies: accounts can hold any currency or coin (yen = JPY, dollars = USD, dirham = AED, riyal = SAR, USDT/BTC/ETH on Binance). Keep the user's units:
 "40,000 yen at home" = cash account currency JPY balance 40000 (NOT Rs 40000). If an existing account was opened in the wrong currency, use set_currency.
@@ -639,7 +654,7 @@ def vault_data(accounts, debts):
                        "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
 
 
-ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in|monthly|recurring|track|har mahine|always|hamesha)\b", re.I)
+ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in|monthly|recurring|track|har mahine|always|hamesha|put|tag|move|daal|dal|daalo)\b", re.I)
 
 
 def do_actions(sender, acts, accounts):
@@ -680,6 +695,13 @@ def do_actions(sender, acts, accounts):
                 "name": name, "amount": to_amount(x["amount"]), "accountId": a["id"], "type": "expense", "category": c, "frequency": "monthly", "anchorDay": day,
                 "nextDate": str(nxt), "note": "WhatsApp", "createdAt": dt.datetime.now(dt.timezone.utc).isoformat()}.items()}}}])
             done.append(f"🔁 *{name}* tracked monthly · {money(to_amount(x['amount']), cur(a))} on the {day}th from {a.get('name')} (next {nxt:%d %b})")
+        elif t == "set_profile" and profile_key(x.get("profile")) and str(x.get("match") or "").strip():
+            p, key = profile_key(x["profile"]), str(x["match"]).strip().lower()
+            hits = [e for e in history() if key in str(e.get("name", "")).lower() and (not x.get("date") or e.get("date") == x["date"])]
+            if not hits: done.append(f"🔎 No entries matching “{x['match']}” in the last 3 months."); continue
+            fs_commit([{"update": {"name": f"{DOCS}/ak_vault_{'credits' if e.get('income') else 'expenses'}/{e['id']}", "fields": {"for": enc(p)}}, "updateMask": {"fieldPaths": ["for"]}} for e in hits[:100]])
+            for e in hits: e["for"] = p
+            done.append(f"🏷️ Moved {len(hits)} entr{'y' if len(hits) == 1 else 'ies'} matching “{x['match']}” to *{p}* (still income/expense as before)")
         elif t == "remember" and x.get("note"): notes_add.append(str(x["note"])[:200])
         elif t == "forget" and x.get("note"): notes_drop.append(str(x["note"]))
     if pairs: done.append(apply_balances(sender, pairs))  # one call, so one undo puts them all back
