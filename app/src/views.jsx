@@ -19,7 +19,7 @@ export function TxRow({ t, onClick, extra }) {
     <div className="ico" style={{ background: exp ? c.color + '1f' : 'rgba(16,185,129,.12)' }}>{c.icon}</div>
     <div className="grow">
       <div className="t">{tr ? `${acc(t.from)} → ${acc(t.to)}` : exp ? t.name : t.source}</div>
-      <div className="mut">{exp && t.category === 'other' && t.customCategoryName ? t.customCategoryName : c.name}{!tr && ` · ${acc(t.accountId)}`}
+      <div className="mut">{exp && t.category === 'other' && t.customCategoryName ? t.customCategoryName : c.name}{!tr && ` · ${acc(t.accountId)}`}{!tr && t.for && !['home', 'kids', 'me', 'wife', 'family', 'other'].includes(t.for) && ` · 🏷️ ${t.for}`}
         {t.tags?.includes('whatsapp') && <MessageCircle size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}{t.isRecurring && <Repeat size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}</div>
       {extra}
     </div>
@@ -104,7 +104,7 @@ export function History({ initialTab = 'all' }) {
   const { d, fmt, open, toast } = useApp()
   const [tab, setTabS] = useState(initialTab), [limit, setLimit] = useState(60)
   const setTab = t => { setTabS(t); setCatF(''); setLimit(60) }
-  const [q, setQ] = useState(''), [catF, setCatF] = useState(''), [accF, setAccF] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState('')
+  const [q, setQ] = useState(''), [catF, setCatF] = useState(''), [profF, setProfF] = useState(''), [accF, setAccF] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState('')
   const [sort, setSort] = useState('date'), [dir, setDir] = useState(-1), [sel, setSel] = useState(null)
   const all = useMemo(() => [
     ...(tab === 'all' || tab === 'expenses' ? d.expenses.map(x => ({ ...x, _k: 'expenses' })) : []),
@@ -113,7 +113,7 @@ export function History({ initialTab = 'all' }) {
   ], [tab, d.expenses, d.credits, d.transfers])
   const list = all.filter(t => {
     const text = `${t.name || ''} ${t.source || ''} ${t.note || ''} ${(t.tags || []).join(' ')} ${t.customCategoryName || ''} ${t._k === 'expenses' ? cat(t.category).name : t._k === 'credits' ? icat(t.incomeCategory).name : ''}`.toLowerCase()
-    return (!q || text.includes(q.toLowerCase())) && (!catF || t.category === catF || t.incomeCategory === catF) && (!accF || t.accountId === accF || t.from === accF || t.to === accF)
+    return (!q || text.includes(q.toLowerCase())) && (!catF || t.category === catF || t.incomeCategory === catF) && (!accF || t.accountId === accF || t.from === accF || t.to === accF) && (!profF || t._k !== 'transfers' && (t._k === 'expenses' ? forOf(t) : t.for || 'other') === profF)
       && (!from || t.date >= from) && (!to || t.date <= to)
   }).sort((a, b) => dir * (sort === 'amount' ? num(a.amount) - num(b.amount) : sort === 'name' ? String(a.name || a.source || '').localeCompare(String(b.name || b.source || '')) : (a.date + (a.createdAt || '')).localeCompare(b.date + (b.createdAt || ''))))
   const inc = sum(list.filter(t => t._k === 'credits')), exp = sum(list.filter(t => t._k === 'expenses'))
@@ -143,7 +143,8 @@ export function History({ initialTab = 'all' }) {
     </div>
     <div className="row between" style={{ marginTop: 10 }}>
       <div className="row" style={{ gap: 6 }}>{['date', 'amount', 'name'].map(s => <button key={s} className={`chip ${sort === s ? 'on' : ''}`} onClick={() => sort === s ? setDir(-dir) : setSort(s)}>{s}{sort === s ? (dir < 0 ? ' ↓' : ' ↑') : ''}</button>)}</div>
-      {(q || catF || accF || from || to) && <button className="chip" onClick={() => { setQ(''); setCatF(''); setAccF(''); setFrom(''); setTo('') }}>Clear</button>}
+      <select className="inp" value={profF} onChange={e => setProfF(e.target.value)} aria-label="Profile"><option value="">All profiles</option>{profilesOf(d.expenses, d.credits).map(p => <option key={p.v} value={p.v}>{p.l}</option>)}</select>
+      {(q || catF || accF || profF || from || to) && <button className="chip" onClick={() => { setQ(''); setCatF(''); setAccF(''); setProfF(''); setFrom(''); setTo('') }}>Clear</button>}
     </div>
     {tab !== 'transfers' && <div className="card" style={{ marginTop: 10 }}><div className="grid4" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
       <div><div className="mut">Income</div><div className="num in" style={{ fontWeight: 800 }}>{fmt(inc)}</div></div>
