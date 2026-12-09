@@ -338,4 +338,17 @@ assert "Moved 2 entries" in r, r
 w = next(b for m, u, b in calls if isinstance(b, dict) and "writes" in b)["writes"]
 assert {x["update"]["name"].split("/")[-2] for x in w} == {"ak_vault_credits", "ak_vault_expenses"} and w[0]["updateMask"] == {"fieldPaths": ["for"]}
 assert bot.ACTION_RE.search("put hamza payment in V")
+# --- loans go to the debt ledger ---
+W = [{"id": "w", "name": "My Wallet", "balance": 200000}]
+calls.clear(); out = bot.record("923001234567", "L1", {"kind": "expense", "amount": "140k", "name": "Shahrukh wedding", "person": "", "account": "My Wallet"}, W,
+                               "140k give to Shahrukh for his Wedding its a Loan from My wallet")
+assert "Lent to Shahrukh" in out and "140,000" in out, out
+assert any("ak_vault_debts" in json.dumps(b) for m, u, b in calls if isinstance(b, dict)) and not any("ak_vault_expenses" in json.dumps(b) for m, u, b in calls if isinstance(b, dict))
+# fix an entry that was saved as an expense
+bot._hist[:] = [bot._clock[0], [{"id": "x9", "name": "Shahrukh wedding", "amount": 140000, "date": "2026-12-09", "accountId": "w", "category": "other"}]]
+calls.clear(); r = bot.do_actions("923001234567", [{"type": "make_loan", "match": "shahrukh", "person": "Shahrukh", "note": "wedding"}], W)[0][0]
+assert "debt ledger" in r and "Lent to Shahrukh" in r, r
+ws = [w for m, u, b in calls if isinstance(b, dict) and "writes" in b for w in b["writes"]]
+assert any(w.get("delete", "").endswith("ak_vault_expenses/x9") for w in ws) and any("ak_vault_debts" in json.dumps(w) for w in ws)
+assert bot.ACTION_RE.search("that shahrukh entry was a loan")
 print("all checks passed")

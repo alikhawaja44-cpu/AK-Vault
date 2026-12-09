@@ -218,7 +218,8 @@ If the text also gives a standing instruction for future entries, put it in "rul
 Return ONLY JSON: {{"kind":"expense"|"income"|"lend"|"borrow"|"transfer"|"ask"|"ignore","for":"","rule":"","name":short merchant/description,"amount":number,
 "currency":ISO code of the amount if it is clearly not {base} (USD, JPY, USDT…) else "","date":"YYYY-MM-DD","category":one category id,"account":exact account name from the list or "","person":the other PERSON's name if money went to/came from a person (not a shop/company) else "","note":short extra detail}}
 Rules: for a payment/transfer screenshot use the final paid amount (not balance); "received/salary/got paid" = income;
-"lent/gave loan/udhaar diya" = lend; "borrowed/took loan/udhaar liya" = borrow; a transfer TO a person = expense with person set; money FROM a person = income with person set;
+LOANS: money given to a person that they will pay back ("loan", "qarz", "udhaar", "he'll return it") = lend, whatever it is for (wedding, hospital…);
+money a person gives the user that the user must pay back = borrow. Put the reason in "note" (e.g. "wedding"), the person in "person". a transfer TO a person = expense with person set; money FROM a person = income with person set;
 date defaults to today; match the account by bank/wallet named in the message or screenshot (e.g. JazzCash, Easypaisa, HBL, Meezan);
 kind "ask" if it is a question, a request (open/rename an account, remember something, a report or statement) or chat rather than a new transaction;
 kind "ignore" only if it has nothing to do with money; for a voice note, kind "ignore" unless the speaker says the word "jin"; if the image shows several separate payments return a JSON array of these objects. Message text: {text}"""
@@ -381,6 +382,11 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     note = ("WhatsApp: " + (tx.get("note") or "")).strip(" :")
     doc_id = "wa_" + hashlib.sha1(msg_id.encode()).hexdigest()[:20]  # same WhatsApp message -> same doc, so retries can't double-book
     person = str(tx.get("person") or "").strip()[:60]
+    if LOAN_RE.search(text or "") and tx["kind"] in ("expense", "income"):  # "it's a loan" wins over the AI's guess: debts must reach the ledger
+        tx = {**tx, "kind": "lend" if tx["kind"] == "expense" else "borrow"}
+        if not person:
+            m = re.search(r"\b(?:to|from|ko|se)\s+([A-Z][\w]+(?:\s+[A-Z][\w]+)?)", text or "")
+            person = m.group(1) if m else ""
     # Money to/from a person you have an open debt with = a repayment, not an expense/income.
     debt = match_debt(debts, person, "i_owe") if tx["kind"] == "expense" else match_debt(debts, person, "owes_me") if tx["kind"] == "income" else None
     if debt or tx["kind"] in ("lend", "borrow"):
@@ -408,6 +414,9 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
         except Exception as e: print("budget check failed:", repr(e), flush=True)
     return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {money(amt, cur(acc))}{fx}\n"
             f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {money(new_bal, cur(acc))}{warn}\n_Reply *undo* to remove._")
+
+
+LOAN_RE = re.compile(r"\b(loan|qarz|qarza|qarzay|udhaa?r|udhar|lend|lent|borrow(?:ed)?|will (?:pay|give) (?:it )?back|return(?:s)? it|wapas karega|wapas kar dega)\b", re.I)
 
 
 def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
@@ -587,6 +596,7 @@ You can change things by adding actions. Allowed actions:
 {{"type":"rename_account","account":exact current name,"name":new name}}
 {{"type":"set_balance","account":exact name,"balance":number}}
 {{"type":"create_recurring","name":str,"amount":number,"account":exact name,"category":category id,"day":day of month 1-28}}  (a monthly bill the app books automatically)
+{{"type":"make_loan","match":name of the wrongly saved expense/income,"person":who,"note":reason}}  (an entry that was really a loan: moves it to the debt ledger)
 {{"type":"set_profile","match":payee or name text of past entries,"profile":short name,"date":"YYYY-MM-DD" optional}}  (tag existing entries, e.g. "put Hamza Ali's payment in V")
 {{"type":"remember","note":fact or rule the user wants you to keep, e.g. "Pampers is always kids"}}
 "Category", "folder" and "tag" from the user usually mean a profile. A profile is a tag: entries stay income or expense; listing a profile shows both.
@@ -654,7 +664,7 @@ def vault_data(accounts, debts):
                        "bills_next_30_days": [{"date": d, "what": n, "amount": a} for d, n, a in bills], "transactions": tx}, default=str)
 
 
-ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in|monthly|recurring|track|har mahine|always|hamesha|put|tag|move|daal|dal|daalo)\b", re.I)
+ACTION_RE = re.compile(r"\b(open|new|create|add|make|rename|change|call it|set|update|correct|remember|forget|yaad|bhool|khol|kholo|bana|banao|naya|nayi|naam|currency|switch|convert|fix|wrong|galat|should be|is in|monthly|recurring|track|har mahine|always|hamesha|put|tag|move|daal|dal|daalo|loan|qarz|udhaar|udhar|debt)\b", re.I)
 
 
 def do_actions(sender, acts, accounts):
@@ -702,6 +712,18 @@ def do_actions(sender, acts, accounts):
             fs_commit([{"update": {"name": f"{DOCS}/ak_vault_{'credits' if e.get('income') else 'expenses'}/{e['id']}", "fields": {"for": enc(p)}}, "updateMask": {"fieldPaths": ["for"]}} for e in hits[:100]])
             for e in hits: e["for"] = p
             done.append(f"🏷️ Moved {len(hits)} entr{'y' if len(hits) == 1 else 'ies'} matching “{x['match']}” to *{p}* (still income/expense as before)")
+        elif t == "make_loan" and str(x.get("match") or "").strip():
+            key = str(x["match"]).strip().lower()
+            e = next((e for e in sorted(history(), key=lambda e: str(e.get("date", "")), reverse=True) if key in str(e.get("name", "")).lower()), None)
+            a = next((a for a in accounts if a["id"] == (e or {}).get("accountId")), None)
+            if not (e and a): done.append(f"🔎 No entry matching “{x['match']}” in the last 3 months."); continue
+            amt, inc = float(e.get("amount") or 0), bool(e.get("income"))
+            amt = float(e.get("native") or amt)  # account units, not converted
+            fs_commit([{"delete": f"{DOCS}/ak_vault_{'credits' if inc else 'expenses'}/{e['id']}"}, balance_write(a["id"], -amt if inc else amt)])  # undo the entry…
+            out = record_debt(sender, "wa_" + hashlib.sha1(("loan" + e["id"]).encode()).hexdigest()[:20], "borrow" if inc else "lend", None,
+                              str(x.get("person") or e.get("name") or "")[:60], amt, a, str(e.get("date")), "WhatsApp: " + str(x.get("note") or e.get("name") or ""),
+                              dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"))  # …and book it as a loan (same account, same date)
+            done.append("🔁 Moved from " + ("income" if inc else "expenses") + " to the debt ledger.\n" + (out or ""))
         elif t == "remember" and x.get("note"): notes_add.append(str(x["note"])[:200])
         elif t == "forget" and x.get("note"): notes_drop.append(str(x["note"]))
     if pairs: done.append(apply_balances(sender, pairs))  # one call, so one undo puts them all back
