@@ -316,7 +316,7 @@ class R:
 _uo = bot.urllib.request.urlopen; bot.urllib.request.urlopen = lambda *a, **k: R()
 bot.ai_extract = lambda text, media, *a, **k: seen.update(text=text, media=media) or [{"kind": "income", "amount": 100000, "name": "Hamza Ali", "for": "v", "account": "HBL", "rule": "Money from or to Hamza Ali goes to profile v"}]
 bot.fs_list = lambda c: [{"id": "h", "name": "HBL", "balance": 0}] if c == "accounts" else []
-bot.chat_state = lambda s: ([], [], True)
+bot.chat_state = lambda s: ([], [], True, [])
 out = []; bot.reply = lambda n, m: out.append(m)
 bot.handle({**msg, "data": {**msg["data"], "id": "Q1", "text": "Jin make a new category and name it V category and put it there", "quotedId": "IMG1"}})
 assert seen["media"] == b"jpegbytes" and "V category" in seen["text"], seen
@@ -351,4 +351,19 @@ assert "debt ledger" in r and "Lent to Shahrukh" in r, r
 ws = [w for m, u, b in calls if isinstance(b, dict) and "writes" in b for w in b["writes"]]
 assert any(w.get("delete", "").endswith("ak_vault_expenses/x9") for w in ws) and any("ak_vault_debts" in json.dumps(w) for w in ws)
 assert bot.ACTION_RE.search("that shahrukh entry was a loan")
+# --- accounts manager: memory + style + running balance ---
+out = bot.record("923001234567", "L2", {"kind": "lend", "amount": 10000, "person": "Shahrukh", "account": "My Wallet"}, [{"id": "w", "name": "My Wallet", "balance": 50000}], "", [{"type": "owes_me", "person": "Shahrukh", "amount": 140000}])
+assert "now owes you Rs 150,000 in total" in out, out
+saved_state = []
+bot.save_state = lambda s, **f: saved_state.append(f)
+bot.chat_state = lambda s: ([], ["salary comes on the 1st"], True, [["2k petrol", "expense 2000 Petrol [fuel/me]"]])
+cap = {}
+bot.gemini_json = lambda p, *a: cap.setdefault("p", p) and {"reply": "Noted ✅", "actions": [{"type": "remember", "note": "wife is Sana"}, {"type": "set_balance", "account": "HBL", "balance": 0}]}
+bot.GEMINI_KEY = "x"
+r = bot.assistant("923001234567", "my wife's name is Sana", [{"id": "h", "name": "HBL", "balance": 5}], [])
+assert "Noted" in r and saved_state and "wife is Sana" in saved_state[-1]["notes"] and "salary comes on the 1st" in saved_state[-1]["notes"], saved_state
+assert "accounts manager" in cap["p"] and "salary comes on the 1st" in cap["p"]
+p = bot.PROMPT.format(today="t", tz="z", accounts=[], people="none", cats=[], icats=[], base="PKR", fors=[], learned="", rules="", text="x", examples="  “2k petrol” → expense 2000 Petrol")
+assert "2k petrol" in p
+bot.GEMINI_KEY = ""
 print("all checks passed")
