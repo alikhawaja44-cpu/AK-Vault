@@ -513,7 +513,7 @@ def command(sender, cmd):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, *5000 HBL to JazzCash*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
-                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin profile* · *jin bills* · *jin undo*\n"
+                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin collect* · *jin summary* · *jin profile* · *jin bills* · *jin undo*\n"
                 "Or just ask: *jin how much did I spend on food this week?* · *jin open a NayaPay account* · *jin remember Ammi's loan is interest free*")
     if cmd == "balance":
         accs = fs_list("accounts")
@@ -537,6 +537,9 @@ def command(sender, cmd):
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
     if cmd == "statement": cmd = "month"
+    if cmd in ("collect", "collections", "who owes me", "kis ne dene hain", "receivables"): return collections()
+    if cmd in ("summary", "month summary", "report", "monthly report", "hisaab"): return month_summary()
+    if cmd.startswith("remind "): return remind(sender, cmd[7:].strip())
     m_ = re.fullmatch(r"(?:show |list |tell me |give me )?(?:the |my |all )?(?:entries |transactions )?(?:of |in |for )?(?:the )?([\w ]{1,20}?)(?: category| profile| folder| entries)?", cmd)
     if m_ and not re.search(r"\d", cmd) and len(cmd.split()) <= 8 and profile_key(m_.group(1)) in set(profiles()) - {"other"} and cmd not in ("help", "balance", "today", "month", "bills", "debts", "owe", "undo", "profile"):
         return profile_entries(profile_key(m_.group(1)))
@@ -906,6 +909,61 @@ def handle(ev):
         except Exception: pass
 
 
+def phone92(p):
+    p = re.sub(r"\D", "", str(p or "")); p = p[2:] if p.startswith("00") else p
+    return "92" + p[1:] if p.startswith("0") else p
+
+
+def ask_text(x):
+    return (f"Assalam o Alaikum {x.get('person')}, hope you're well. Just a gentle reminder about the {CURRENCY} {float(x.get('amount') or 0):,.0f} "
+            f"pending{(' (' + str(x['note']).replace('WhatsApp:', '').strip() + ')') if str(x.get('note') or '').replace('WhatsApp:', '').strip() else ''}. Please let me know when you can return it. JazakAllah!")
+
+
+def collections():
+    """Who owes you (oldest first, with one-tap WhatsApp reminders) and what you owe."""
+    ds = [x for x in fs_list("debts") if not x.get("settled") and float(x.get("amount") or 0) > 0]
+    t = dt.datetime.now(TZ).date()
+    age = lambda x: (t - dt.date.fromisoformat(str(x.get("date") or x.get("createdAt") or t)[:10])).days
+    mine = sorted((x for x in ds if x.get("type") == "owes_me"), key=age, reverse=True)
+    owe = sorted((x for x in ds if x.get("type") == "i_owe"), key=lambda x: str(x.get("dueDate") or "9999"))
+    if not ds: return "🤝 Nobody owes you and you owe nobody. Clean books! ✅"
+    out = [f"📒 *Collections* · {CURRENCY} {sum(float(x.get('amount') or 0) for x in mine):,.0f} to collect"]
+    for x in mine:
+        link = f"\n   ↳ wa.me/{phone92(x['phone'])}?text={urllib.parse.quote(ask_text(x))}" if x.get("phone") else ""
+        out.append(f"• *{x.get('person')}*: {CURRENCY} {float(x.get('amount') or 0):,.0f} · {age(x)} days{' ⚠️' if age(x) > 30 else ''}{link}")
+    if owe:
+        out += ["", f"💳 *You owe* · {CURRENCY} {sum(float(x.get('amount') or 0) for x in owe):,.0f}"] + \
+               [f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f}{' · due ' + str(x['dueDate']) if x.get('dueDate') else ''}" for x in owe]
+    return "\n".join(out + ["", "_Say *jin remind <name>* and I'll message them for you._"])
+
+
+def remind(sender, who):
+    """Send the polite reminder to the person directly (only when their number is saved on the debt)."""
+    x = next((x for x in fs_list("debts") if x.get("type") == "owes_me" and not x.get("settled") and float(x.get("amount") or 0) > 0
+              and name_match(who.lower(), str(x.get("person", "")).lower())), None)
+    if not x: return f"🔎 No open debt for “{who}”. Send *jin collect* to see who owes you."
+    if not x.get("phone"): return f"📱 I don't have {x.get('person')}'s number. Add it in the app (Money → Debts → {x.get('person')}), then try again."
+    reply(phone92(x["phone"]), ask_text(x))
+    return f"✅ Reminder sent to *{x.get('person')}* for {CURRENCY} {float(x.get('amount') or 0):,.0f}."
+
+
+def month_summary(m=None):
+    """Income, spending, savings rate, top categories and profiles vs last month."""
+    t = dt.datetime.now(TZ).date(); m = m or t.strftime("%Y-%m")
+    prev = (dt.date.fromisoformat(m + "-01") - dt.timedelta(days=1)).strftime("%Y-%m")
+    ex, cr, pex = fs_since("expenses", m + "-01"), fs_since("credits", m + "-01"), fs_since("expenses", prev + "-01")
+    tot = lambda r: sum(float(e.get("amount") or 0) for e in r)
+    spent, got, last = tot(ex), tot(cr), tot(pex)
+    by = lambda key: sorted({k: tot([e for e in ex if key(e) == k]) for k in {key(e) for e in ex}}.items(), key=lambda x: -x[1])
+    lines = [f"📊 *Month summary · {m}*", f"📥 Income: {CURRENCY} {got:,.0f}", f"📤 Spent: {CURRENCY} {spent:,.0f}" +
+             (f" ({'▲' if spent > last else '▼'} {abs(spent - last) / last * 100:.0f}% vs last month)" if last else ""),
+             f"💰 Saved: {CURRENCY} {got - spent:,.0f}" + (f" · {(got - spent) / got * 100:.0f}% of income" if got > 0 else "")]
+    if ex:
+        lines += ["", "🏷️ *Top categories*"] + [f"• {k}: {CURRENCY} {v:,.0f}" for k, v in by(lambda e: e.get("category") or "other")[:3]]
+        lines += ["", "👤 *Profiles*"] + [f"• {k.title()}: {CURRENCY} {v:,.0f}" for k, v in by(lambda e: e.get("for") or FOR_OF.get(e.get("category"), "other"))[:5]]
+    return "\n".join(lines)
+
+
 def nightly_report():
     t, m = str(dt.datetime.now(TZ).date()), dt.datetime.now(TZ).strftime("%Y-%m")
     ex = fs_since("expenses", m + "-01")
@@ -913,6 +971,11 @@ def nightly_report():
     rows, now = due_rows(1)
     lines = [f"🌙 *AK Vault · {t}*", f"Spent today: {CURRENCY} {today:,.0f}", f"This month: {CURRENCY} {sum(float(e.get('amount') or 0) for e in ex):,.0f}"]
     if rows: lines += ["", "📅 *Due by tomorrow*"] + [f"• {d}{' ⚠️ overdue' if d < now else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a in rows]
+    d = dt.datetime.now(TZ).date()
+    for when, part in ((d.weekday() == 6, collections), ((d + dt.timedelta(days=1)).day == 1, month_summary)):  # Sundays: collections; last day: month close
+        if when:
+            try: lines += ["", part()]
+            except Exception as e: print("report part failed:", repr(e), flush=True)
     return "\n".join(lines)
 
 

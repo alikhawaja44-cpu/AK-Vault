@@ -366,4 +366,15 @@ assert "accounts manager" in cap["p"] and "salary comes on the 1st" in cap["p"]
 p = bot.PROMPT.format(today="t", tz="z", accounts=[], people="none", cats=[], icats=[], base="PKR", fors=[], learned="", rules="", text="x", examples="  “2k petrol” → expense 2000 Petrol")
 assert "2k petrol" in p
 bot.GEMINI_KEY = ""
+# --- collections, reminders, month summary ---
+D3 = [{"id": "d1", "type": "owes_me", "person": "Shahrukh", "amount": 140000, "phone": "0300 1234567", "date": "2026-10-01", "note": "WhatsApp: wedding"},
+      {"id": "d2", "type": "i_owe", "person": "Bilal", "amount": 5000, "dueDate": "2026-12-20"}]
+bot.fs_list = lambda c: D3 if c == "debts" else []
+c = bot.command("x", "collect"); assert "Shahrukh" in c and "140,000" in c and "wa.me/923001234567?text=" in c and "You owe" in c and "⚠️" in c, c
+sent = []; bot.reply = lambda n, m: sent.append((n, m))
+r = bot.command("x", "remind shahrukh"); assert "Reminder sent" in r and sent[-1][0] == "923001234567" and "wedding" in sent[-1][1], (r, sent)
+assert "No open debt" in bot.command("x", "remind usman")
+assert bot.phone92("+92 300 1234567") == "923001234567" and bot.phone92("00923001234567") == "923001234567"
+bot.fs_since = lambda col, d, *a, **k: ([{"amount": 30000, "category": "food", "for": "home"}, {"amount": 10000, "category": "fuel"}] if d.startswith(bot.dt.datetime.now(bot.TZ).strftime("%Y-%m")) else [{"amount": 50000}]) if col == "expenses" else [{"amount": 100000}]
+s = bot.command("x", "summary"); assert "Income: Rs 100,000" in s and "Spent: Rs 40,000 (▼ 20% vs last month)" in s and "60% of income" in s and "Home" in s, s
 print("all checks passed")
