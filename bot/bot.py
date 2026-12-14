@@ -211,7 +211,9 @@ group that will repeat (e.g. car, bike, business, office, mother, rent property,
 Defaults: kids = diapers/Pampers, baby milk/formula, toys, school fees, kids' clothes (category kids, NOT shopping);
 home = groceries, rent, utilities, maid, household items; me = petrol, bike, mobile, my clothes, my salary; wife = her clothes, salon, her things; family = parents/relatives.
 Learned from this user's past entries (follow them; "name→category/for"): {learned}
-User's rules: {rules}
+User's rules and facts: {rules}
+How this user wrote earlier entries (their style; follow the same reading):
+{examples}
 The user may call a profile a "category" or "folder" (e.g. "make a V category and put it there, all credit/debit of V go there"): that is "for" (here "v"), for money in AND out.
 If the text also gives a standing instruction for future entries, put it in "rule" in plain words with the concrete payee/sender so it can be applied later
 (e.g. "Payments from or to Hamza Ali go to profile v"); otherwise "rule":"".
@@ -267,9 +269,9 @@ def learned():
     return "; ".join(f"{k}→{v}" for k, v in list(seen.items())[-40:]) or "none"
 
 
-def ai_extract(text, media, mime, accounts, people=(), rules=()):
+def ai_extract(text, media, mime, accounts, people=(), rules=(), examples=()):
     parts = [{"text": PROMPT.format(today=dt.datetime.now(TZ).date(), tz=TZ.key, accounts=[a.get("name") for a in accounts], people=list(people) or "none",
-                                    cats=CATS, icats=INCOME_CATS, base=BASE, fors=profiles(), learned=learned(), rules=list(rules)[-15:] or "none", text=text or "(none)")}]
+                                    cats=CATS, icats=INCOME_CATS, base=BASE, fors=profiles(), examples="\n".join(f"  “{a}” → {b}" for a, b in list(examples)[-12:]) or "none", learned=learned(), rules=list(rules)[-15:] or "none", text=text or "(none)")}]
     if media: parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(media).decode()}})
     return gemini_json(parts, 0)
 
@@ -390,7 +392,8 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     # Money to/from a person you have an open debt with = a repayment, not an expense/income.
     debt = match_debt(debts, person, "i_owe") if tx["kind"] == "expense" else match_debt(debts, person, "owes_me") if tx["kind"] == "income" else None
     if debt or tx["kind"] in ("lend", "borrow"):
-        return record_debt(sender, doc_id, tx["kind"], debt, person, amt, acc, date, note, now)
+        before = sum(float(x.get("amount") or 0) for x in debts if x.get("type") == ("owes_me" if tx["kind"] == "lend" else "i_owe") and name_match(person.lower(), str(x.get("person", "")).lower())) if person and not debt else 0
+        return record_debt(sender, doc_id, tx["kind"], debt, person, amt, acc, date, note, now, before)
     if tx["kind"] == "expense":
         col, sign = "expenses", -1
         cat = tx.get("category") if tx.get("category") in CATS else "other"
@@ -419,7 +422,7 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
 LOAN_RE = re.compile(r"\b(loan|qarz|qarza|qarzay|udhaa?r|udhar|lend|lent|borrow(?:ed)?|will (?:pay|give) (?:it )?back|return(?:s)? it|wapas karega|wapas kar dega)\b", re.I)
 
 
-def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
+def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now, before=0.0):
     if kind in ("lend", "borrow"):
         if not person: return "🤝 Who was it? e.g. *lent 5000 to Bilal*."
         dtype, delta = ("owes_me", -amt) if kind == "lend" else ("i_owe", amt)  # lending: money leaves your account
@@ -427,7 +430,8 @@ def record_debt(sender, doc_id, kind, debt, person, amt, acc, date, note, now):
         create = {"update": {"name": f"{DOCS}/ak_vault_debts/{doc_id}", "fields": {k: enc(v) for k, v in fields.items()}}, "currentDocument": {"exists": False}}
         if not commit_once([create, balance_write(acc["id"], delta)]): return None
         remember(sender, "debts", doc_id)
-        return (f"🤝 *{'Lent to' if kind == 'lend' else 'Borrowed from'} {person}* · {CURRENCY} {amt:,.0f}\n🏦 {acc.get('name')} {'−' if delta < 0 else '+'}{CURRENCY} {amt:,.0f}\n"
+        return (f"🤝 *{'Lent to' if kind == 'lend' else 'Borrowed from'} {person}* · {CURRENCY} {amt:,.0f}\n🏦 {acc.get('name')} {'−' if delta < 0 else '+'}{CURRENCY} {amt:,.0f}\n" +
+                ((f"📒 {person} now owes you {CURRENCY} {before + amt:,.0f} in total\n" if kind == "lend" else f"📒 You now owe {person} {CURRENCY} {before + amt:,.0f} in total\n") if before else "") +
                 f"_Shows under Debts. Reply *undo* to remove._")
     pay = min(amt, float(debt.get("amount") or 0))
     left = float(debt.get("amount") or 0) - pay
@@ -509,7 +513,7 @@ def command(sender, cmd):
         return ("🤖 *AK Vault bot*\nSend: *1500 petrol HBL*, *+80000 salary Meezan*, *lent 5000 to Bilal*, *5000 HBL to JazzCash*, a payment screenshot, a receipt PDF or a voice note.\n"
                 "Paying someone you owe, or getting paid back, is matched to their debt automatically.\n"
                 "Start every message with *jin*. Set balances: *jin set HBL 150000, Meezan 40000*.\n"
-                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin profile* · *jin bills* · *jin undo*\n"
+                "Commands: *jin balance* · *jin today* · *jin month* · *jin debts* · *jin collect* · *jin summary* · *jin profile* · *jin bills* · *jin undo*\n"
                 "Or just ask: *jin how much did I spend on food this week?* · *jin open a NayaPay account* · *jin remember Ammi's loan is interest free*")
     if cmd == "balance":
         accs = fs_list("accounts")
@@ -533,6 +537,9 @@ def command(sender, cmd):
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
     if cmd == "statement": cmd = "month"
+    if cmd in ("collect", "collections", "who owes me", "kis ne dene hain", "receivables"): return collections()
+    if cmd in ("summary", "month summary", "report", "monthly report", "hisaab"): return month_summary()
+    if cmd.startswith("remind "): return remind(sender, cmd[7:].strip())
     m_ = re.fullmatch(r"(?:show |list |tell me |give me )?(?:the |my |all )?(?:entries |transactions )?(?:of |in |for )?(?:the )?([\w ]{1,20}?)(?: category| profile| folder| entries)?", cmd)
     if m_ and not re.search(r"\d", cmd) and len(cmd.split()) <= 8 and profile_key(m_.group(1)) in set(profiles()) - {"other"} and cmd not in ("help", "balance", "today", "month", "bills", "debts", "owe", "undo", "profile"):
         return profile_entries(profile_key(m_.group(1)))
@@ -588,8 +595,12 @@ def command(sender, cmd):
 
 
 # ---------- assistant: questions, account changes, memory ----------
-ASK = """You are the WhatsApp assistant inside AK Vault, the user's personal finance app. Today is {today}. Currency: {cur}.
-Answer from the DATA only; never invent numbers. Be short and friendly (WhatsApp, *bold* allowed, under 900 chars); match the user's language (English/Urdu/Roman Urdu).
+ASK = """You are the user's personal accounts manager, working inside AK Vault (their finance app) over WhatsApp. Today is {today}. Currency: {cur}.
+Talk like a trusted, sharp accounts manager: warm, respectful, to the point; give the figure first, then one useful observation or nudge
+(overspending, a debt to collect, a bill due, a saving idea) when the DATA supports it. Answer from the DATA only; never invent numbers.
+WhatsApp style (*bold* allowed, under 900 chars); reply in the user's language and register (English/Urdu/Roman Urdu), the way they write.
+Memory: when the user tells you a lasting fact about themselves or their money (family, salary day, rent, goals, who someone is, how they want
+things handled), add a "remember" action with it in short words; use NOTES in every answer.
 You can change things by adding actions. Allowed actions:
 {{"type":"create_account","name":str,"account_type":"bank"|"wallet"|"cash"|"saving"|"credit","currency":ISO code or coin ticker,"balance":number in that currency}}
 {{"type":"set_currency","account":exact name,"currency":ISO code or coin ticker,"balance":number in that currency (optional)}}
@@ -617,13 +628,19 @@ USER: {text}"""
 def chat_state(sender):
     try:
         f = http("GET", f"{FS}/ak_vault_botstate/chat_{sender}?key={FB_KEY}", headers=auth()).get("fields", {})
-        return json.loads(dec(f.get("h", {"stringValue": "[]"}))), json.loads(dec(f.get("notes", {"stringValue": "[]"}))), True
+        j = lambda k: json.loads(dec(f.get(k, {"stringValue": "[]"})))
+        return j("h"), j("notes"), True, j("ex")
     except urllib.error.HTTPError as e:
-        if e.code == 404: return [], [], True
+        if e.code == 404: return [], [], True, []
         print("chat read failed:", repr(e), flush=True)
     except Exception as e:
         print("chat read failed:", repr(e), flush=True)
-    return [], [], False  # don't save over notes we couldn't read
+    return [], [], False, []  # don't save over notes we couldn't read
+
+
+def save_state(sender, **fields):
+    """Write only the given chat fields (h / notes / ex): the others stay."""
+    fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {k: enc(json.dumps(v)) for k, v in fields.items()}}, "updateMask": {"fieldPaths": list(fields)}}])
 
 
 def left():
@@ -731,17 +748,19 @@ def do_actions(sender, acts, accounts):
 
 
 def assistant(sender, text, accounts, debts):
-    hist, notes, ok = chat_state(sender)
+    hist, notes, ok, _ = chat_state(sender)
     out = gemini_json(ASK.format(today=dt.datetime.now(TZ).strftime("%A %Y-%m-%d"), cur=CURRENCY, notes=notes or "none",
                                  data=vault_data(accounts, debts), hist=json.dumps(hist[-8:]), text=text))
     # Actions only when the user's own words ask for one: DATA (merchant names from screenshots) can't trigger changes.
-    done, add, drop = do_actions(sender, out.get("actions"), accounts) if ACTION_RE.search(text) else ([], [], [])
+    acts = out.get("actions") if isinstance(out.get("actions"), list) else []
+    if not ACTION_RE.search(text): acts = [a for a in acts if isinstance(a, dict) and a.get("type") in ("remember", "forget")]  # facts are safe; money changes need the user's own words
+    done, add, drop = do_actions(sender, acts, accounts)
     notes = [n for n in notes if n not in drop] + add
     msg = "\n".join([str(out.get("reply") or "").strip()] + done).strip() or "🤔 Not sure. Try *jin help*."
     hist = (hist + [["user", text[:300]], ["bot", msg[:300]]])[-12:]
     try:
         if not ok: return msg
-        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {"h": enc(json.dumps(hist)), "notes": enc(json.dumps(notes[-30:]))}}}])
+        save_state(sender, h=hist, notes=notes[-40:])
     except Exception as e:
         print("chat save failed:", repr(e), flush=True)
     return msg
@@ -772,9 +791,8 @@ def quoted_media(chat, msg_id):
 
 
 def add_rule(sender, rule):
-    hist, notes, ok = chat_state(sender)
-    if ok and rule not in notes:
-        fs_commit([{"update": {"name": f"{DOCS}/ak_vault_botstate/chat_{sender}", "fields": {"h": enc(json.dumps(hist)), "notes": enc(json.dumps((notes + [rule])[-30:]))}}}])
+    _, notes, ok, _ = chat_state(sender)
+    if ok and rule not in notes: save_state(sender, notes=(notes + [rule])[-40:])
 
 
 def say(to, text):
@@ -839,7 +857,8 @@ def handle(ev):
             asked = bool(GEMINI_KEY and text and not media and QUESTION_RE.search(text) and not re.search(r"\d", text))  # plain question: skip the extract call
             if GEMINI_KEY and not asked:
                 try:
-                    tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}), chat_state(sender)[1])
+                    st = chat_state(sender)
+                    tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}), st[1], st[3])
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
             items = tx if isinstance(tx, list) else [tx]  # a screenshot can hold several payments
@@ -878,11 +897,71 @@ def handle(ev):
                     res.append(f"⚠️ Item {i + 1} ({x.get('name') or 'entry'}) couldn't be saved. Send just that one again." if len(items) > 1 else None)
                     if len(items) == 1: raise
             out = "\n\n".join(filter(None, res + [f"📌 Remembered: {r}" for r in rules_saved]))
+            if text and any(r and not str(r).startswith(("🤔", "⚠️", "🏦 Which", "💱")) for r in res):  # learn this user's phrasing
+                try:
+                    _, _, ok, ex = chat_state(sender)
+                    if ok: save_state(sender, ex=(ex + [[text[:120], "; ".join(f"{x.get('kind')} {x.get('amount')} {x.get('name') or x.get('person') or ''} [{x.get('category') or ''}/{x.get('for') or ''}]{' person=' + str(x['person']) if x.get('person') else ''}" for x in items[:3])]])[-25:])
+                except Exception as e: print("example save failed:", repr(e), flush=True)
         if out: say(to, out)
     except Exception as e:
         print("error:", repr(e), flush=True)
         try: reply(to, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
         except Exception: pass
+
+
+def phone92(p):
+    p = re.sub(r"\D", "", str(p or "")); p = p[2:] if p.startswith("00") else p
+    return "92" + p[1:] if p.startswith("0") else p
+
+
+def ask_text(x):
+    return (f"Assalam o Alaikum {x.get('person')}, hope you're well. Just a gentle reminder about the {CURRENCY} {float(x.get('amount') or 0):,.0f} "
+            f"pending{(' (' + str(x['note']).replace('WhatsApp:', '').strip() + ')') if str(x.get('note') or '').replace('WhatsApp:', '').strip() else ''}. Please let me know when you can return it. JazakAllah!")
+
+
+def collections():
+    """Who owes you (oldest first, with one-tap WhatsApp reminders) and what you owe."""
+    ds = [x for x in fs_list("debts") if not x.get("settled") and float(x.get("amount") or 0) > 0]
+    t = dt.datetime.now(TZ).date()
+    age = lambda x: (t - dt.date.fromisoformat(str(x.get("date") or x.get("createdAt") or t)[:10])).days
+    mine = sorted((x for x in ds if x.get("type") == "owes_me"), key=age, reverse=True)
+    owe = sorted((x for x in ds if x.get("type") == "i_owe"), key=lambda x: str(x.get("dueDate") or "9999"))
+    if not ds: return "🤝 Nobody owes you and you owe nobody. Clean books! ✅"
+    out = [f"📒 *Collections* · {CURRENCY} {sum(float(x.get('amount') or 0) for x in mine):,.0f} to collect"]
+    for x in mine:
+        link = f"\n   ↳ wa.me/{phone92(x['phone'])}?text={urllib.parse.quote(ask_text(x))}" if x.get("phone") else ""
+        out.append(f"• *{x.get('person')}*: {CURRENCY} {float(x.get('amount') or 0):,.0f} · {age(x)} days{' ⚠️' if age(x) > 30 else ''}{link}")
+    if owe:
+        out += ["", f"💳 *You owe* · {CURRENCY} {sum(float(x.get('amount') or 0) for x in owe):,.0f}"] + \
+               [f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f}{' · due ' + str(x['dueDate']) if x.get('dueDate') else ''}" for x in owe]
+    return "\n".join(out + ["", "_Say *jin remind <name>* and I'll message them for you._"])
+
+
+def remind(sender, who):
+    """Send the polite reminder to the person directly (only when their number is saved on the debt)."""
+    x = next((x for x in fs_list("debts") if x.get("type") == "owes_me" and not x.get("settled") and float(x.get("amount") or 0) > 0
+              and name_match(who.lower(), str(x.get("person", "")).lower())), None)
+    if not x: return f"🔎 No open debt for “{who}”. Send *jin collect* to see who owes you."
+    if not x.get("phone"): return f"📱 I don't have {x.get('person')}'s number. Add it in the app (Money → Debts → {x.get('person')}), then try again."
+    reply(phone92(x["phone"]), ask_text(x))
+    return f"✅ Reminder sent to *{x.get('person')}* for {CURRENCY} {float(x.get('amount') or 0):,.0f}."
+
+
+def month_summary(m=None):
+    """Income, spending, savings rate, top categories and profiles vs last month."""
+    t = dt.datetime.now(TZ).date(); m = m or t.strftime("%Y-%m")
+    prev = (dt.date.fromisoformat(m + "-01") - dt.timedelta(days=1)).strftime("%Y-%m")
+    ex, cr, pex = fs_since("expenses", m + "-01"), fs_since("credits", m + "-01"), fs_since("expenses", prev + "-01")
+    tot = lambda r: sum(float(e.get("amount") or 0) for e in r)
+    spent, got, last = tot(ex), tot(cr), tot(pex)
+    by = lambda key: sorted({k: tot([e for e in ex if key(e) == k]) for k in {key(e) for e in ex}}.items(), key=lambda x: -x[1])
+    lines = [f"📊 *Month summary · {m}*", f"📥 Income: {CURRENCY} {got:,.0f}", f"📤 Spent: {CURRENCY} {spent:,.0f}" +
+             (f" ({'▲' if spent > last else '▼'} {abs(spent - last) / last * 100:.0f}% vs last month)" if last else ""),
+             f"💰 Saved: {CURRENCY} {got - spent:,.0f}" + (f" · {(got - spent) / got * 100:.0f}% of income" if got > 0 else "")]
+    if ex:
+        lines += ["", "🏷️ *Top categories*"] + [f"• {k}: {CURRENCY} {v:,.0f}" for k, v in by(lambda e: e.get("category") or "other")[:3]]
+        lines += ["", "👤 *Profiles*"] + [f"• {k.title()}: {CURRENCY} {v:,.0f}" for k, v in by(lambda e: e.get("for") or FOR_OF.get(e.get("category"), "other"))[:5]]
+    return "\n".join(lines)
 
 
 def nightly_report():
@@ -892,6 +971,11 @@ def nightly_report():
     rows, now = due_rows(1)
     lines = [f"🌙 *AK Vault · {t}*", f"Spent today: {CURRENCY} {today:,.0f}", f"This month: {CURRENCY} {sum(float(e.get('amount') or 0) for e in ex):,.0f}"]
     if rows: lines += ["", "📅 *Due by tomorrow*"] + [f"• {d}{' ⚠️ overdue' if d < now else ''} {n}: {CURRENCY} {a:,.0f}" for d, n, a in rows]
+    d = dt.datetime.now(TZ).date()
+    for when, part in ((d.weekday() == 6, collections), ((d + dt.timedelta(days=1)).day == 1, month_summary)):  # Sundays: collections; last day: month close
+        if when:
+            try: lines += ["", part()]
+            except Exception as e: print("report part failed:", repr(e), flush=True)
     return "\n".join(lines)
 
 
