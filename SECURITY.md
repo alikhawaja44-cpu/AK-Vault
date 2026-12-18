@@ -5,7 +5,7 @@ Your PIN keeps working the whole time. Once you lock the database (step 4), the 
 once per device, then it's PIN / Face ID as usual.
 
 ## 1. Turn on sign-in
-Firebase console → project **leanaxis-accounts** → **Authentication** → Get started → **Email/Password** → Enable → Save.
+Firebase console → project **ak-vault** (owner: alikhawaja44@gmail.com; moved from the old open leanaxis-accounts in Dec 2026) → **Authentication** → Get started → **Email/Password** → Enable → Save.
 
 ## 2. Create the users
 Authentication → **Users** → **Add user**:
