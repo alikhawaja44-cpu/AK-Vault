@@ -545,6 +545,7 @@ def command(sender, cmd):
         mine = sum(float(x.get("amount") or 0) for x in ds if x.get("type") == "owes_me")
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
+    if cmd in ("migrate old vault", "migrate"): return migrate_old()
     if cmd == "statement": cmd = "month"
     if cmd in ("collect", "collections", "who owes me", "kis ne dene hain", "receivables"): return collections()
     if cmd in ("summary", "month summary", "report", "monthly report", "hisaab"): return month_summary()
@@ -932,6 +933,28 @@ def handle(ev):
         print("error:", repr(e), flush=True)
         try: reply(to, f"⚠️ Couldn't save that ({type(e).__name__}). Try again or type it like *1500 petrol HBL*.")
         except Exception: pass
+
+
+OLD = "https://firestore.googleapis.com/v1/projects/leanaxis-accounts/databases/(default)/documents"
+OLD_KEY = "AIzaSyAOFOgjdbdoUYBTldXOEEG636q1EM8EBfc"  # the lost, world-readable project (Dec 2026 move)
+MIGRATE = ["accounts", "expenses", "credits", "debts", "investments", "settings", "budgets", "tags", "recurring", "goals",
+           "customcats", "nwhistory", "debtpayments", "transfers", "botstate"]
+
+
+def migrate_old():
+    """One-time copy of every AK Vault doc from the old project into this one (same ids, same fields; safe to re-run)."""
+    counts, writes = {}, []
+    for c in MIGRATE:
+        tok, n = "", 0
+        while True:
+            r = http("GET", f"{OLD}/ak_vault_{c}?pageSize=300&key={OLD_KEY}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), timeout=15)
+            for d in r.get("documents", []):
+                writes.append({"update": {"name": f"{DOCS}/ak_vault_{c}/{d['name'].rsplit('/', 1)[1]}", "fields": d.get("fields", {})}}); n += 1
+            tok = r.get("nextPageToken")
+            if not tok: break
+        counts[c] = n
+    for i in range(0, len(writes), 400): fs_commit(writes[i:i + 400])
+    return "📦 *Moved to the new locked vault*\n" + "\n".join(f"• {k}: {v}" for k, v in counts.items() if v) + f"\n*Total: {len(writes)} records*"
 
 
 def phone92(p):

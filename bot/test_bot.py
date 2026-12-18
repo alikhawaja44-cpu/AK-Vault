@@ -395,4 +395,10 @@ out = []; bot.reply = lambda n, m: out.append(m)
 bot.handle({**msg, "data": {**msg["data"], "id": "RS1", "text": "Jin i retrun 5k to Biya from Home Cash which"}})
 assert out and "Expense saved" in out[-1] and "Which two" not in out[-1], out
 bot.GEMINI_KEY = ""
+# --- migration ---
+calls.clear()
+bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: calls.append((m, u, b)) or ({"documents": [{"name": "x/ak_vault_accounts/a1", "fields": {"name": {"stringValue": "HBL"}}}]} if "leanaxis" in u and "ak_vault_accounts" in u else {})
+r = bot.command("x", "migrate old vault"); assert "accounts: 1" in r and "Total: 1" in r, r
+w = [b for m, u, b in calls if isinstance(b, dict) and "writes" in b][0]["writes"][0]["update"]
+assert "projects/ak-vault/" in w["name"] and w["name"].endswith("ak_vault_accounts/a1"), w
 print("all checks passed")
