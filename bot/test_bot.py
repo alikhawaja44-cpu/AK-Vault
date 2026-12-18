@@ -377,4 +377,22 @@ assert "No open debt" in bot.command("x", "remind usman")
 assert bot.phone92("+92 300 1234567") == "923001234567" and bot.phone92("00923001234567") == "923001234567"
 bot.fs_since = lambda col, d, *a, **k: ([{"amount": 30000, "category": "food", "for": "home"}, {"amount": 10000, "category": "fuel"}] if d.startswith(bot.dt.datetime.now(bot.TZ).strftime("%Y-%m")) else [{"amount": 50000}]) if col == "expenses" else [{"amount": 100000}]
 s = bot.command("x", "summary"); assert "Income: Rs 100,000" in s and "Spent: Rs 40,000 (▼ 20% vs last month)" in s and "60% of income" in s and "Home" in s, s
+# --- money to a person is never a transfer ---
+AC = [{"id": "hc", "name": "Home Cash", "balance": 20000}]
+calls.clear()
+out = bot.record("923001234567", "B1", {"kind": "transfer", "amount": "5k", "from": "Home Cash", "to": "Biya"}, AC, "i return 5k to Biya from Home Cash", [{"id": "db", "type": "i_owe", "person": "Biya", "amount": 15000}])
+assert "Paid Biya" in out and "10,000 left" in out, out
+out = bot.record("923001234567", "B2", {"kind": "transfer", "amount": 3000, "from": "Home Cash", "to": "Sana"}, AC, "gave 3000 to Sana from Home Cash", [])
+assert "Expense saved" in out and "Which two" not in out, out
+out = bot.record("923001234567", "B3", {"kind": "transfer", "amount": 2000, "from": "Ali", "to": "Home Cash"}, AC, "got 2000 from Ali in Home Cash", [])
+assert "Income saved" in out, out
+# --- rescue: stuck parse goes to the accounts manager, which books it ---
+bot.GEMINI_KEY = "x"; bot.chat_state = lambda s: ([], [], True, []); bot.save_state = lambda *a, **k: None
+bot.fs_list = lambda c: [{"id": "hc", "name": "Home Cash", "balance": 20000}] if c == "accounts" else []
+bot.ai_extract = lambda *a, **k: [{"kind": "transfer", "amount": 5000, "from": "", "to": ""}]
+bot.gemini_json = lambda p, *a: {"reply": "", "actions": [{"type": "add_entry", "kind": "expense", "amount": 5000, "name": "Biya", "person": "Biya", "account": "Home Cash"}]} if "GOT STUCK" in p else {}
+out = []; bot.reply = lambda n, m: out.append(m)
+bot.handle({**msg, "data": {**msg["data"], "id": "RS1", "text": "Jin i retrun 5k to Biya from Home Cash which"}})
+assert out and "Expense saved" in out[-1] and "Which two" not in out[-1], out
+bot.GEMINI_KEY = ""
 print("all checks passed")

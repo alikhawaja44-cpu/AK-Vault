@@ -204,7 +204,9 @@ Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Incom
 People with open debts: {people}.
 If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000, Meezan 40k", "jazzcash has 3000 now"),
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
-Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
+Moving money between the user's OWN accounts listed above (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is a transfer; money to or from a PERSON
+(paid/returned/gave 5k to Biya from Home Cash) is NEVER a transfer: it is expense (to them) or income (from them) with "person" set and "account" = the user's account;
+paying back what the user owes, or being paid back, is matched to the debt automatically. A transfer is
 {{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
 Also give "for" (the profile) for expenses AND income. Existing profiles: {fors}. Prefer one of them; if the entry clearly belongs to a new
 group that will repeat (e.g. car, bike, business, office, mother, rent property, committee), invent a short lowercase name (1-2 words) and it becomes a new profile.
@@ -358,7 +360,14 @@ def record_transfer(sender, msg_id, tx, accounts):
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
-    if tx.get("kind") == "transfer": return record_transfer(sender, msg_id, tx, accounts)
+    if tx.get("kind") == "transfer":
+        a, b = find_acc(accounts, tx.get("from")), find_acc(accounts, tx.get("to"))
+        if a and not b and tx.get("to"):  # "5k to Biya from Home Cash": a person, not an account -> payment (repays a debt if one is open)
+            tx = {**tx, "kind": "expense", "person": tx.get("person") or tx["to"], "account": a["name"], "name": tx.get("name") or tx["to"]}
+        elif b and not a and tx.get("from"):
+            tx = {**tx, "kind": "income", "person": tx.get("person") or tx["from"], "account": b["name"], "name": tx.get("name") or tx["from"]}
+        else:
+            return record_transfer(sender, msg_id, tx, accounts)
     amt = abs(to_amount(tx.get("amount")))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
@@ -747,10 +756,22 @@ def do_actions(sender, acts, accounts):
     return done, notes_add, notes_drop
 
 
-def assistant(sender, text, accounts, debts):
+RESCUE = """
+THE QUICK PARSER GOT STUCK on this message and would have replied: "{stuck}".
+You are the accounts manager: work out what the user meant (use NOTES, RECENT CHAT, accounts, open debts) and, if it is money that moved,
+book it with {{"type":"add_entry","kind":"expense"|"income"|"lend"|"borrow"|"transfer","amount":number,"name":str,"account":exact account name,
+"person":who (for money to/from a person),"from":account,"to":account (transfer between the user's OWN accounts only),"category":id,"for":profile,"note":str}}.
+Only ask a question back if something essential is truly missing; then ask it in one short line."""
+
+
+def assistant(sender, text, accounts, debts, stuck="", msg_id=""):
     hist, notes, ok, _ = chat_state(sender)
     out = gemini_json(ASK.format(today=dt.datetime.now(TZ).strftime("%A %Y-%m-%d"), cur=CURRENCY, notes=notes or "none",
-                                 data=vault_data(accounts, debts), hist=json.dumps(hist[-8:]), text=text))
+                                 data=vault_data(accounts, debts), hist=json.dumps(hist[-8:]), text=text) + (RESCUE.format(stuck=stuck) if stuck else ""))
+    if stuck:  # second chance: the AI books what the quick parser couldn't (user's own message, so entries are allowed)
+        booked = [record(sender, f"{msg_id}_r{i}", x, accounts, text, debts) for i, x in enumerate((out.get("actions") or [])[:5])
+                  if isinstance(x, dict) and x.get("type") == "add_entry"]
+        if any(booked): return "\n\n".join(filter(None, booked))
     # Actions only when the user's own words ask for one: DATA (merchant names from screenshots) can't trigger changes.
     acts = out.get("actions") if isinstance(out.get("actions"), list) else []
     if not ACTION_RE.search(text): acts = [a for a in acts if isinstance(a, dict) and a.get("type") in ("remember", "forget")]  # facts are safe; money changes need the user's own words
@@ -896,6 +917,10 @@ def handle(ev):
                     print("record failed:", repr(e), flush=True)
                     res.append(f"⚠️ Item {i + 1} ({x.get('name') or 'entry'}) couldn't be saved. Send just that one again." if len(items) > 1 else None)
                     if len(items) == 1: raise
+            stuck = next((r for r in res if r and str(r).startswith(("↔️ Which", "🏦 Which", "🤔", "🤝 Who"))), None)
+            if stuck and GEMINI_KEY and text and len(items) == 1 and left() > 15:  # don't bounce questions back: let the accounts manager sort it out
+                try: res = [assistant(sender, text, accounts, debts, stuck, base)]
+                except Exception as e: print("rescue failed:", repr(e), flush=True)
             out = "\n\n".join(filter(None, res + [f"📌 Remembered: {r}" for r in rules_saved]))
             if text and any(r and not str(r).startswith(("🤔", "⚠️", "🏦 Which", "💱")) for r in res):  # learn this user's phrasing
                 try:
