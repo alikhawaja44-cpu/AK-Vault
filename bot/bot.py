@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 E = os.environ.get
 PROJECT = E("FIREBASE_PROJECT", "ak-vault")
-FB_KEY = E("FIREBASE_API_KEY", "")
+FB_KEY = E("FIREBASE_WEB_KEY", "AIzaSyDovLKo3djdRbs963vqKdbj-geRWyzMTrg")  # ak-vault web key (public by design; access is guarded by login + rules)
 AKWA_URL = E("AKWA_URL", "http://ak-wa:8080").rstrip("/")
 AKWA_KEY = E("AKWA_API_KEY", "")
 AKWA_INSTANCE = E("AKWA_INSTANCE", "vault")
@@ -19,7 +19,7 @@ SECRET = E("WEBHOOK_SECRET", "")
 ALLOWED = {re.sub(r"\D", "", n) for n in E("ALLOWED_NUMBERS", "").split(",") if n.strip()}
 GEMINI_KEY = E("GEMINI_API_KEY", "")
 MODELS = [m.strip() for m in E("GEMINI_MODELS", "gemini-flash-latest,gemini-flash-lite-latest").split(",") if m.strip()]
-BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", ""), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
+BOT_EMAIL, BOT_PASSWORD = E("BOT_EMAIL", "vault-bot@aknubes.com"), E("BOT_PASSWORD", "")  # Firebase user for the bot (needed once rules are locked)
 DEFAULT_ACCOUNT = E("DEFAULT_ACCOUNT", "")  # account name used when the message names none
 CURRENCY = E("CURRENCY", "Rs")
 BASE = E("BASE_CURRENCY", "PKR").upper()  # app's currency; accounts may hold others (JPY cash, USDT on Binance)
@@ -65,7 +65,7 @@ _tok_lock = threading.Lock()
 
 def auth():
     """Bearer header for the bot's Firebase user; empty when no login is configured."""
-    if not BOT_EMAIL: return {}
+    if not (BOT_EMAIL and BOT_PASSWORD): return {}
     with _tok_lock:
         if time.time() > _tok["exp"]:
             r = http("POST", f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={FB_KEY}",
