@@ -1,5 +1,5 @@
 import hashlib, hmac, json, os, threading, time, urllib.request
-os.environ.update(WEBHOOK_SECRET="s3cret", ALLOWED_NUMBERS="923001234567", FIREBASE_API_KEY="k", AKWA_INSTANCE="vault")
+os.environ.update(WEBHOOK_SECRET="s3cret", ALLOWED_NUMBERS="923001234567", FIREBASE_WEB_KEY="k", AKWA_INSTANCE="vault")
 import bot
 REAL_FS_SINCE = bot.fs_since
 
