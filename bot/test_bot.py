@@ -401,4 +401,10 @@ bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: calls.appen
 r = bot.command("x", "migrate old vault"); assert "accounts: 1" in r and "Total: 1" in r, r
 w = [b for m, u, b in calls if isinstance(b, dict) and "writes" in b][0]["writes"][0]["update"]
 assert "projects/ak-vault/" in w["name"] and w["name"].endswith("ak_vault_accounts/a1"), w
+# --- Biya, all shapes the AI might return ---
+HC = [{"id": "hc", "name": "Home Cash", "balance": 20000}, {"id": "w", "name": "My Wallet", "balance": 500}]
+for tx in ({"kind": "transfer", "amount": "5k", "from": "", "to": ""}, {"kind": "transfer", "amount": "5k", "from": "Home Cash", "to": "Biya"},
+           {"kind": "transfer", "amount": "5k", "from": "", "to": "Biya", "account": "Home Cash"}, {"kind": "transfer", "amount": "5k", "from": "Biya", "to": ""}):
+    out = bot.record("923001234567", "BX" + str(id(tx)), tx, HC, "Jin i retrun 5k to Biya from Home Cash which", [{"id": "db", "type": "i_owe", "person": "Biya", "amount": 15000}])
+    assert "Paid Biya" in out and "Which two" not in out, (tx, out)
 print("all checks passed")

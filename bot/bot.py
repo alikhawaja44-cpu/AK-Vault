@@ -362,12 +362,18 @@ def record_transfer(sender, msg_id, tx, accounts):
 def record(sender, msg_id, tx, accounts, text="", debts=()):
     if tx.get("kind") == "transfer":
         a, b = find_acc(accounts, tx.get("from")), find_acc(accounts, tx.get("to"))
-        if a and not b and tx.get("to"):  # "5k to Biya from Home Cash": a person, not an account -> payment (repays a debt if one is open)
-            tx = {**tx, "kind": "expense", "person": tx.get("person") or tx["to"], "account": a["name"], "name": tx.get("name") or tx["to"]}
-        elif b and not a and tx.get("from"):
-            tx = {**tx, "kind": "income", "person": tx.get("person") or tx["from"], "account": b["name"], "name": tx.get("name") or tx["from"]}
-        else:
+        if a and b:  # two own accounts (same one twice -> it asks)
             return record_transfer(sender, msg_id, tx, accounts)
+        # Not two of the user's own accounts: money to/from a PERSON ("return 5k to Biya from Home Cash") -> payment or receipt
+        low = (text or "").lower()
+        own = a or b or find_acc(accounts, tx.get("account")) or \
+            next((x for x in sorted(accounts, key=lambda x: -len(str(x.get("name", "")))) if str(x.get("name", "")).lower() in low), None)
+        m = re.search(r"\b(?:to|from|ko|se)\s+([A-Za-z][\w]+(?:\s+[A-Z][\w]+)?)", text or "")
+        person = tx.get("person") or (tx.get("to") if not b else "") or (tx.get("from") if not a else "") or \
+            (m.group(1) if m and not find_acc(accounts, m.group(1)) else "")
+        incoming = bool(b and not a) or bool(re.search(r"\b(from|se|received|got|mila)\b", low) and not re.search(r"\b(to|ko|paid|gave|return|returned|diya)\b", low))
+        tx = {**tx, "kind": "income" if incoming else "expense", "person": person, "account": (own or {}).get("name", tx.get("account", "")),
+              "name": tx.get("name") or person or "Payment"}
     amt = abs(to_amount(tx.get("amount")))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
@@ -957,6 +963,31 @@ def migrate_old():
     return "📦 *Moved to the new locked vault*\n" + "\n".join(f"• {k}: {v}" for k, v in counts.items() if v) + f"\n*Total: {len(writes)} records*"
 
 
+def _ids(base, c, key, hdr=None):
+    ids, tok = [], ""
+    while True:
+        r = http("GET", f"{base}/ak_vault_{c}?pageSize=300&mask.fieldPaths=__name__&key={key}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), headers=hdr, timeout=15)
+        ids += [d["name"].rsplit("/", 1)[1] for d in r.get("documents", [])]
+        tok = r.get("nextPageToken")
+        if not tok: return ids
+
+
+def verify_wipe(wipe):
+    """Compare old vs new doc ids per collection; wipe the old copy only if every old doc exists in the new vault."""
+    lines, missing, old_all = [], 0, {}
+    for c in MIGRATE:
+        old, new = set(_ids(OLD, c, OLD_KEY)), set(_ids(FS, c, FB_KEY, auth()))
+        old_all[c] = old; missing += len(old - new)
+        if old or new: lines.append(f"{c}: old {len(old)} · new {len(new)}{' ⚠️ missing ' + str(len(old - new)) if old - new else ' ✅'}")
+    if wipe and not missing:
+        dels = [{"delete": f"projects/leanaxis-accounts/databases/(default)/documents/ak_vault_{c}/{i}"} for c, ids in old_all.items() for i in ids]
+        for k in range(0, len(dels), 400):
+            http("POST", f"https://firestore.googleapis.com/v1/projects/leanaxis-accounts/databases/(default)/documents:commit?key={OLD_KEY}", {"writes": dels[k:k + 400]}, timeout=20)
+        lines.append(f"🧹 Old copy wiped: {len(dels)} records deleted")
+    elif wipe: lines.append("⛔ Not wiped: some records are missing in the new vault")
+    return "\n".join(lines)
+
+
 def phone92(p):
     p = re.sub(r"\D", "", str(p or "")); p = p[2:] if p.startswith("00") else p
     return "92" + p[1:] if p.startswith("0") else p
@@ -1029,6 +1060,10 @@ def nightly_report():
 
 class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
+        if urllib.parse.urlsplit(self.path).query in ("verify", "wipe-old"):  # one-time move check; wipe only deletes the OLD exposed copy, and only when nothing is missing
+            try: msg = verify_wipe(urllib.parse.urlsplit(self.path).query == "wipe-old")
+            except Exception as e: msg = "failed: " + repr(e)[:200]
+            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers(); self.wfile.write(msg.encode()); return
         if urllib.parse.urlsplit(self.path).query == "migrate":  # one-time: only acts while the new vault is empty, and only copies the owner's own data in
             try: msg = "already migrated" if fs_list("accounts") else migrate_old()
             except Exception as e: msg = "migrate failed: " + repr(e)[:200]
