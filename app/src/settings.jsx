@@ -71,10 +71,6 @@ export function Settings({ lock }) {
       <div style={{ width: 22, height: 22, borderRadius: 11, margin: '0 auto 4px', background: `rgb(${t.p})` }} />{t.name.split(' ')[1] || t.name}</button>)}</div></div>
     <h3>Security</h3>
     <div className="card">
-      {row('Change PIN', <button className="btn sm ghost" onClick={changePin}>Change</button>)}
-      {row('Face ID / fingerprint', <button className={`chip ${bio ? 'on' : ''}`} onClick={toggleBio}>{bio ? 'On' : 'Off'}</button>)}
-      {row('Auto-lock', <select className="inp" style={{ width: 120 }} value={autolock} onChange={e => { setAutolock(e.target.value); localStorage.setItem('ak_autolock', e.target.value) }}>{[['5', '5 min'], ['15', '15 min'], ['30', '30 min'], ['0', 'Off']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>)}
-      {row('Lock now', <button className="btn sm ghost" onClick={lock}>Lock</button>)}
       {user && row('Sign out of this device', <button className="btn sm danger" onClick={() => db.signOut()}>Sign out</button>)}
     </div>
     <h3>Data</h3>

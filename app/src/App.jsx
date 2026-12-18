@@ -42,7 +42,7 @@ function useData(on, locked) {
 }
 
 function Vault({ user }) {
-  const [locked, setLocked] = useState(true)
+  const locked = false // email sign-in is the lock (one password, no PIN)
   const raw = useData(user?.uid || 'open', locked) // resubscribe after signing in
   const [toast, toasts] = useToasts()
   const [open, close, sheet] = useSheet()
@@ -91,16 +91,6 @@ function Vault({ user }) {
     d.goals.filter(g => typeof g.saved !== 'number').forEach(g => db.update('goals', g.id, { saved: num(g.saved) }))
   }, [locked, ready, raw.nwhistory.ready]) // eslint-disable-line
 
-  // Auto-lock after inactivity (minutes in ak_autolock, 0 = off).
-  const last = useRef(Date.now())
-  useEffect(() => {
-    if (locked) return
-    const touch = () => { last.current = Date.now() }
-    const check = () => { const mins = Number(localStorage.getItem('ak_autolock') ?? 15); if (mins > 0 && Date.now() - last.current > mins * 6e4) setLocked(true) }
-    const ev = ['pointerdown', 'keydown']; ev.forEach(e => addEventListener(e, touch))
-    const t = setInterval(check, 15000); document.addEventListener('visibilitychange', check)
-    return () => { ev.forEach(e => removeEventListener(e, touch)); clearInterval(t); document.removeEventListener('visibilitychange', check) }
-  }, [locked])
 
   const alerts = useMemo(() => {
     const m = month(today()), soon = ymd(new Date(Date.now() + 3 * 864e5)), out = []
@@ -118,7 +108,6 @@ function Vault({ user }) {
   if (denied === 'permission-denied' && !user) return <Login />
   if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut()}>Sign out</button></div>
   if (denied) return <div className="lock"><div style={{ fontSize: 40 }}>⚠️</div><h2>Can't load your vault</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Firebase said “{denied}”. Your data is safe — nothing was changed.</p><button className="btn" onClick={() => location.reload()}>Retry</button></div> // never show an empty vault (or accept PIN 1234) on a load error
-  if (locked) return <><Lock settings={raw.settings} onUnlock={() => { last.current = Date.now(); setLocked(false) }} toast={toast} />{toasts}</>
 
   const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['wealth', HandCoins, 'Money'], ['plan', Target, 'Plan']]
   return <Ctx.Provider value={ctx}>
@@ -138,7 +127,7 @@ function Vault({ user }) {
         {tab === 'insights' && <Insights />}
         {tab === 'plan' && <Plan />}
         {tab === 'wealth' && <Wealth key={wealthTab} initial={wealthTab} />}
-        {tab === 'settings' && <Settings lock={() => setLocked(true)} />}
+        {tab === 'settings' && <Settings />}
       </>}
     </div>
     <nav className="nav"><div>{nav.map(([id, I, l]) => id === 'add'
@@ -158,47 +147,3 @@ function AddMenu() {
     <p className="mut" style={{ marginTop: 14 }}>Tip: send a payment screenshot to your AK Vault WhatsApp number and it's added automatically.</p></>
 }
 
-function Lock({ settings, onUnlock, toast }) {
-  const [pin, setPin] = useState(''), [fails, setFailsS] = useState(() => Number(localStorage.getItem('ak_fails')) || 0), [until, setUntilS] = useState(() => Number(localStorage.getItem('ak_lock_until')) > Date.now() ? Number(localStorage.getItem('ak_lock_until')) : 0)
-  const setFails = n => { setFailsS(n); localStorage.setItem('ak_fails', String(n)) } // survives reloads
-  const setUntil = t => { setUntilS(t); localStorage.setItem('ak_lock_until', String(t)) }, [shake, setShake] = useState(false), [, tick] = useState(0)
-  const s = settings.docs[0]
-  const bio = localStorage.getItem('ak_bio_cred_id')
-  useEffect(() => { if (until) { const t = setInterval(() => { tick(x => x + 1); if (Date.now() > until) setUntil(0) }, 500); return () => clearInterval(t) } }, [until])
-
-  async function check(p) {
-    if (!settings.ready || settings.error) return setPin('') // never compare against the default PIN before the real one has loaded
-    const ok = s?.pinHash ? await sha256(p) === s.pinHash : p === (s?.pin || '1234')
-    if (ok) {
-      if (s && !s.pinHash) db.update('settings', s.id, { pinHash: await sha256(p), pin: null }).catch(() => {}) // migrate old plain PIN
-      setFails(0); localStorage.removeItem('ak_lockouts')
-      return onUnlock()
-    }
-    const f = fails + 1; setFails(f); setShake(true); setTimeout(() => { setShake(false); setPin('') }, 400)
-    if (f >= 5) { // 30s, 1m, 2m … up to 1h
-      const n = Number(localStorage.getItem('ak_lockouts')) || 0, wait = Math.min(3600, 30 * 2 ** n)
-      localStorage.setItem('ak_lockouts', String(n + 1)); setUntil(Date.now() + wait * 1000); setFails(0); toast(`Too many attempts — wait ${wait < 60 ? wait + 's' : Math.round(wait / 60) + ' min'}`, 'error')
-    }
-  }
-  const press = k => { if (until || pin.length >= 4) return; const p = pin + k; setPin(p); if (p.length === 4) check(p) }
-  useEffect(() => { const k = e => /^\d$/.test(e.key) ? press(e.key) : e.key === 'Backspace' && setPin(x => x.length < 4 ? x.slice(0, -1) : x); addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
-  async function biometric(auto) {
-    try {
-      const id = Uint8Array.from(atob(bio.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
-      await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ id, type: 'public-key' }], userVerification: 'required', timeout: 60000 } })
-      onUnlock()
-    } catch { if (!auto) toast('Biometric cancelled — use your PIN', 'info') } // iOS often refuses an untapped prompt: stay quiet then
-  }
-  useEffect(() => { if (bio && settings.ready) biometric(true) }, [settings.ready]) // eslint-disable-line
-
-  return <div className="lock">
-    <div style={{ fontSize: 40 }}>🔐</div><h1>AK Vault</h1>
-    <p className="sub">{until ? `Locked · try again in ${Math.ceil((until - Date.now()) / 1000)}s` : 'Enter your PIN'}</p>
-    <div className={`dots ${shake ? 'shake' : ''}`}>{[0, 1, 2, 3].map(i => <i key={i} className={pin.length > i ? 'on' : ''} />)}</div>
-    <div className="pad">{[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <button key={n} onClick={() => press(n)}>{n}</button>)}
-      {bio ? <button aria-label="Unlock with biometrics" onClick={() => biometric()}><Fingerprint size={24} /></button> : <span />}
-      <button onClick={() => press(0)}>0</button>
-      <button aria-label="Delete digit" onClick={() => setPin(pin.slice(0, -1))}><Delete size={22} /></button></div>
-    {!s?.pinHash && !s?.pin && <p className="mut">First time? Default PIN is 1234 — change it in Settings.</p>}
-  </div>
-}
