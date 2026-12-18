@@ -1036,6 +1036,9 @@ class Hook(BaseHTTPRequestHandler):
                 self.send_response(401); self.end_headers(); return
             to = E("REPORT_TO") or next((n for n in sorted(ALLOWED) if n.startswith("92") and len(n) == 12), "")
             try:
+                if not fs_list("accounts"):  # empty new vault: bring the old data over first (one time)
+                    msg = migrate_old(); print(msg, flush=True)
+                    if to: reply(to, msg)
                 if to: reply(to, nightly_report())
                 else: print("nightly report: no recipient, set REPORT_TO", flush=True)
             except Exception as e:
