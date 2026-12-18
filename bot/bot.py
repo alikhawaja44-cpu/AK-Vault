@@ -1029,6 +1029,11 @@ def nightly_report():
 
 class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
+        if urllib.parse.urlsplit(self.path).query == "migrate":  # one-time: only acts while the new vault is empty, and only copies the owner's own data in
+            try: msg = "already migrated" if fs_list("accounts") else migrate_old()
+            except Exception as e: msg = "migrate failed: " + repr(e)[:200]
+            print(msg, flush=True)
+            self.send_response(200); self.end_headers(); self.wfile.write(msg.encode()); return
         if urllib.parse.urlsplit(self.path).path.rstrip("/") in ("/cron", "/api/cron"):  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
             sec = E("CRON_SECRET", "")  # optional: without it, only Vercel's cron agent is accepted (worst case: you get your own report)
             ok = hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + sec) if sec else self.headers.get("User-Agent", "").startswith("vercel-cron")
