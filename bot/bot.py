@@ -204,7 +204,9 @@ Today is {today} ({tz}). Accounts: {accounts}. Expense categories: {cats}. Incom
 People with open debts: {people}.
 If the user is stating how much money is CURRENTLY in accounts (e.g. "HBL 150000, Meezan 40k", "jazzcash has 3000 now"),
 return {{"kind":"set_balances","balances":[{{"account":exact account name from the list,"balance":number}}]}} instead.
-Moving money between the user's OWN accounts (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is
+Moving money between the user's OWN accounts listed above (e.g. "5000 HBL to JazzCash", "moved 10k from Meezan to cash") is a transfer; money to or from a PERSON
+(paid/returned/gave 5k to Biya from Home Cash) is NEVER a transfer: it is expense (to them) or income (from them) with "person" set and "account" = the user's account;
+paying back what the user owes, or being paid back, is matched to the debt automatically. A transfer is
 {{"kind":"transfer","amount":number,"from":exact account name,"to":exact account name,"note":""}}.
 Also give "for" (the profile) for expenses AND income. Existing profiles: {fors}. Prefer one of them; if the entry clearly belongs to a new
 group that will repeat (e.g. car, bike, business, office, mother, rent property, committee), invent a short lowercase name (1-2 words) and it becomes a new profile.
@@ -358,7 +360,14 @@ def record_transfer(sender, msg_id, tx, accounts):
 
 
 def record(sender, msg_id, tx, accounts, text="", debts=()):
-    if tx.get("kind") == "transfer": return record_transfer(sender, msg_id, tx, accounts)
+    if tx.get("kind") == "transfer":
+        a, b = find_acc(accounts, tx.get("from")), find_acc(accounts, tx.get("to"))
+        if a and not b and tx.get("to"):  # "5k to Biya from Home Cash": a person, not an account -> payment (repays a debt if one is open)
+            tx = {**tx, "kind": "expense", "person": tx.get("person") or tx["to"], "account": a["name"], "name": tx.get("name") or tx["to"]}
+        elif b and not a and tx.get("from"):
+            tx = {**tx, "kind": "income", "person": tx.get("person") or tx["from"], "account": b["name"], "name": tx.get("name") or tx["from"]}
+        else:
+            return record_transfer(sender, msg_id, tx, accounts)
     amt = abs(to_amount(tx.get("amount")))
     if tx.get("kind") in ("expense", "income", "lend", "borrow") and not amt <= MAX_AMOUNT:
         return f"🤔 {CURRENCY} {amt:,.0f} looks wrong. Type it instead, e.g. *1500 petrol HBL*."
