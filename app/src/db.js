@@ -6,7 +6,7 @@ import { num, today, nextDate } from './money.js'
 
 // Same project and collections as AK Vault v11, so all existing data carries over.
 const app = initializeApp({
-  apiKey: 'AIzaSyDovLKo3djdRbs963vqKdbj-geRWyzMTrg', authDomain: 'ak-vault.firebaseapp.com', projectId: 'ak-vault', // locked project (2026-12): only you + the bot
+  apiKey: 'AIzaSyADUKedyHbXz5QaIzgRDNbVTggAf0-RxKg', authDomain: 'ak-vault.firebaseapp.com', projectId: 'ak-vault', // locked project (2026-12): only you + the bot
   storageBucket: 'ak-vault.firebasestorage.app', messagingSenderId: '940999762041', appId: '1:940999762041:web:c3869fb1919e20dbe1f4a8',
 })
 export const db = initializeFirestore(app, { ignoreUndefinedProperties: true, localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }) // works offline, syncs later
