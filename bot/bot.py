@@ -551,7 +551,6 @@ def command(sender, cmd):
         mine = sum(float(x.get("amount") or 0) for x in ds if x.get("type") == "owes_me")
         lines = "\n".join(f"• {x.get('person')}: {CURRENCY} {float(x.get('amount') or 0):,.0f} {'owes you' if x.get('type') == 'owes_me' else 'you owe'}" for x in ds)
         return f"🤝 *Debts*\nOwed to you: {CURRENCY} {mine:,.0f}\nYou owe: {CURRENCY} {sum(float(x.get('amount') or 0) for x in ds) - mine:,.0f}\n{lines}"
-    if cmd in ("migrate old vault", "migrate"): return migrate_old()
     if cmd == "statement": cmd = "month"
     if cmd in ("collect", "collections", "who owes me", "kis ne dene hain", "receivables"): return collections()
     if cmd in ("summary", "month summary", "report", "monthly report", "hisaab"): return month_summary()
@@ -941,53 +940,6 @@ def handle(ev):
         except Exception: pass
 
 
-OLD = "https://firestore.googleapis.com/v1/projects/leanaxis-accounts/databases/(default)/documents"
-OLD_KEY = "AIzaSyAOFOgjdbdoUYBTldXOEEG636q1EM8EBfc"  # the lost, world-readable project (Dec 2026 move)
-MIGRATE = ["accounts", "expenses", "credits", "debts", "investments", "settings", "budgets", "tags", "recurring", "goals",
-           "customcats", "nwhistory", "debtpayments", "transfers", "botstate"]
-
-
-def migrate_old():
-    """One-time copy of every AK Vault doc from the old project into this one (same ids, same fields; safe to re-run)."""
-    counts, writes = {}, []
-    for c in MIGRATE:
-        tok, n = "", 0
-        while True:
-            r = http("GET", f"{OLD}/ak_vault_{c}?pageSize=300&key={OLD_KEY}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), timeout=15)
-            for d in r.get("documents", []):
-                writes.append({"update": {"name": f"{DOCS}/ak_vault_{c}/{d['name'].rsplit('/', 1)[1]}", "fields": d.get("fields", {})}}); n += 1
-            tok = r.get("nextPageToken")
-            if not tok: break
-        counts[c] = n
-    for i in range(0, len(writes), 400): fs_commit(writes[i:i + 400])
-    return "📦 *Moved to the new locked vault*\n" + "\n".join(f"• {k}: {v}" for k, v in counts.items() if v) + f"\n*Total: {len(writes)} records*"
-
-
-def _ids(base, c, key, hdr=None):
-    ids, tok = [], ""
-    while True:
-        r = http("GET", f"{base}/ak_vault_{c}?pageSize=300&mask.fieldPaths=__name__&key={key}" + (f"&pageToken={urllib.parse.quote(tok)}" if tok else ""), headers=hdr, timeout=15)
-        ids += [d["name"].rsplit("/", 1)[1] for d in r.get("documents", [])]
-        tok = r.get("nextPageToken")
-        if not tok: return ids
-
-
-def verify_wipe(wipe):
-    """Compare old vs new doc ids per collection; wipe the old copy only if every old doc exists in the new vault."""
-    lines, missing, old_all = [], 0, {}
-    for c in MIGRATE:
-        old, new = set(_ids(OLD, c, OLD_KEY)), set(_ids(FS, c, FB_KEY, auth()))
-        old_all[c] = old; missing += len(old - new)
-        if old or new: lines.append(f"{c}: old {len(old)} · new {len(new)}{' ⚠️ missing ' + str(len(old - new)) if old - new else ' ✅'}")
-    if wipe and not missing:
-        dels = [{"delete": f"projects/leanaxis-accounts/databases/(default)/documents/ak_vault_{c}/{i}"} for c, ids in old_all.items() for i in ids]
-        for k in range(0, len(dels), 400):
-            http("POST", f"https://firestore.googleapis.com/v1/projects/leanaxis-accounts/databases/(default)/documents:commit?key={OLD_KEY}", {"writes": dels[k:k + 400]}, timeout=20)
-        lines.append(f"🧹 Old copy wiped: {len(dels)} records deleted")
-    elif wipe: lines.append("⛔ Not wiped: some records are missing in the new vault")
-    return "\n".join(lines)
-
-
 def phone92(p):
     p = re.sub(r"\D", "", str(p or "")); p = p[2:] if p.startswith("00") else p
     return "92" + p[1:] if p.startswith("0") else p
@@ -1060,15 +1012,6 @@ def nightly_report():
 
 class Hook(BaseHTTPRequestHandler):
     def do_GET(self):
-        if urllib.parse.urlsplit(self.path).query in ("verify", "wipe-old"):  # one-time move check; wipe only deletes the OLD exposed copy, and only when nothing is missing
-            try: msg = verify_wipe(urllib.parse.urlsplit(self.path).query == "wipe-old")
-            except Exception as e: msg = "failed: " + repr(e)[:200]
-            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers(); self.wfile.write(msg.encode()); return
-        if urllib.parse.urlsplit(self.path).query == "migrate":  # one-time: only acts while the new vault is empty, and only copies the owner's own data in
-            try: msg = "already migrated" if fs_list("accounts") else migrate_old()
-            except Exception as e: msg = "migrate failed: " + repr(e)[:200]
-            print(msg, flush=True)
-            self.send_response(200); self.end_headers(); self.wfile.write(msg.encode()); return
         if urllib.parse.urlsplit(self.path).path.rstrip("/") in ("/cron", "/api/cron"):  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
             sec = E("CRON_SECRET", "")  # optional: without it, only Vercel's cron agent is accepted (worst case: you get your own report)
             ok = hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + sec) if sec else self.headers.get("User-Agent", "").startswith("vercel-cron")
@@ -1076,9 +1019,6 @@ class Hook(BaseHTTPRequestHandler):
                 self.send_response(401); self.end_headers(); return
             to = E("REPORT_TO") or next((n for n in sorted(ALLOWED) if n.startswith("92") and len(n) == 12), "")
             try:
-                if not fs_list("accounts"):  # empty new vault: bring the old data over first (one time)
-                    msg = migrate_old(); print(msg, flush=True)
-                    if to: reply(to, msg)
                 if to: reply(to, nightly_report())
                 else: print("nightly report: no recipient, set REPORT_TO", flush=True)
             except Exception as e:
