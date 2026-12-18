@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 E = os.environ.get
 PROJECT = E("FIREBASE_PROJECT", "ak-vault")
-FB_KEY = E("FIREBASE_WEB_KEY", "AIzaSyDovLKo3djdRbs963vqKdbj-geRWyzMTrg")  # ak-vault web key (public by design; access is guarded by login + rules)
+FB_KEY = E("FIREBASE_WEB_KEY", "AIzaSyADUKedyHbXz5QaIzgRDNbVTggAf0-RxKg")  # ak-vault web key (public by design; access is guarded by login + rules)
 AKWA_URL = E("AKWA_URL", "http://ak-wa:8080").rstrip("/")
 AKWA_KEY = E("AKWA_API_KEY", "")
 AKWA_INSTANCE = E("AKWA_INSTANCE", "vault")
