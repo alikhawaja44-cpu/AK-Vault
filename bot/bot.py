@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 E = os.environ.get
-PROJECT = E("FIREBASE_PROJECT", "leanaxis-accounts")
+PROJECT = E("FIREBASE_PROJECT", "ak-vault")
 FB_KEY = E("FIREBASE_API_KEY", "")
 AKWA_URL = E("AKWA_URL", "http://ak-wa:8080").rstrip("/")
 AKWA_KEY = E("AKWA_API_KEY", "")
