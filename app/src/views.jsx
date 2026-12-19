@@ -160,7 +160,7 @@ export function History({ initialTab = 'all' }) {
 
 export function Insights() {
   const { d, fmt, open } = useApp()
-  const m = month(today()), pm = addMonths(m, -1)
+  const now = month(today()), [m, setM] = useState(now), pm = addMonths(m, -1) // any month, not just this one
   const h = health(d)
   const byMonth = Array.from({ length: 6 }, (_, i) => addMonths(m, i - 5)).map(k => ({ m: parseDay(k + '-01').toLocaleDateString(undefined, { month: 'short' }), Income: sum(d.credits.filter(c => month(c.date) === k)), Spent: sum(d.expenses.filter(e => month(e.date) === k)) }))
   const catSpend = (k) => Object.values(d.expenses.filter(e => month(e.date) === k).reduce((g, e) => { const c = cat(e.category); (g[c.id] ||= { ...c, value: 0 }).value += num(e.amount); return g }, {})).sort((a, b) => b.value - a.value)
@@ -185,6 +185,9 @@ export function Insights() {
   const maxDay = Math.max(1, ...Object.values(daily))
 
   return <>
+    <div className="row between" style={{ margin: '4px 0 10px' }}><button className="chip" aria-label="Previous month" onClick={() => setM(addMonths(m, -1))}>‹</button>
+      <b>{parseDay(m + '-01').toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
+      <button className="chip" aria-label="Next month" disabled={m >= now} onClick={() => setM(addMonths(m, 1))}>›</button></div>
     <h1>Insights</h1>
     <div className="card row" style={{ marginTop: 12 }}>
       <div className="ring" style={{ '--v': h.score }}><div className="num">{h.score}</div></div>
