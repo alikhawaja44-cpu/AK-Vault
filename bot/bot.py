@@ -6,6 +6,7 @@ AK Vault and adjusts the account balance, exactly like the app does.
 Commands: help, balance, month, undo.  Stdlib only.
 """
 import base64, datetime as dt, hashlib, hmac, json, os, re, threading, time, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -672,11 +673,16 @@ def gemini_json(parts, temp=0.2):
     err = None
     for m in MODELS:  # next model on quota/overload errors, while time allows
         if left() < 8: break
-        try:
-            r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", body, {"x-goog-api-key": GEMINI_KEY}, timeout=min(20, left() - 4))
-            return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
-        except Exception as e:
-            err = e
+        for fast in (True, False):  # thinking off = seconds faster; models that refuse the setting get a plain retry
+            b = {**body, "generationConfig": {**body["generationConfig"], **({"thinkingConfig": {"thinkingBudget": 0}} if fast else {})}}
+            try:
+                r = http("POST", f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", b, {"x-goog-api-key": GEMINI_KEY}, timeout=min(20, left() - 4))
+                return json.loads(r["candidates"][0]["content"]["parts"][0]["text"])
+            except urllib.error.HTTPError as e:
+                err = e
+                if not (fast and e.code == 400): break
+            except Exception as e:
+                err = e; break
     raise err or TimeoutError("no time left")
 
 
@@ -878,13 +884,17 @@ def handle(ev):
                     return say(to, "📎 That file is too big (max 15 MB). Send a screenshot instead.")
             if not media and not text:
                 return say(to, command(sender, "help"))  # bare "jin"
-            accounts = fs_list("accounts")
-            debts = [x for x in fs_list("debts") if not x.get("settled")]
+            with ThreadPoolExecutor(4) as ex:  # independent reads at once, not one after another
+                fa, fd = ex.submit(fs_list, "accounts"), ex.submit(fs_list, "debts")
+                fs = ex.submit(chat_state, sender) if GEMINI_KEY else None
+                if GEMINI_KEY: ex.submit(history)  # warms the learning cache used by the AI prompt
+                accounts, debts = fa.result(), [x for x in fd.result() if not x.get("settled")]
+                st = fs.result() if fs else ([], [], False, [])
+            _accs[:] = [time.time(), accounts]
             tx = None
             asked = bool(GEMINI_KEY and text and not media and QUESTION_RE.search(text) and not re.search(r"\d", text))  # plain question: skip the extract call
             if GEMINI_KEY and not asked:
                 try:
-                    st = chat_state(sender)
                     tx = ai_extract(text, media, mime, accounts, sorted({str(x.get("person")) for x in debts}), st[1], st[3])
                 except Exception as e:
                     print("ai failed:", repr(e), flush=True)
