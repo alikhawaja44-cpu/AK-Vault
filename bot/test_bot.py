@@ -401,4 +401,10 @@ for tx in ({"kind": "transfer", "amount": "5k", "from": "", "to": ""}, {"kind": 
            {"kind": "transfer", "amount": "5k", "from": "", "to": "Biya", "account": "Home Cash"}, {"kind": "transfer", "amount": "5k", "from": "Biya", "to": ""}):
     out = bot.record("923001234567", "BX" + str(id(tx)), tx, HC, "Jin i retrun 5k to Biya from Home Cash which", [{"id": "db", "type": "i_owe", "person": "Biya", "amount": 15000}])
     assert "Paid Biya" in out and "Which two" not in out, (tx, out)
+# --- bank SMS balance check ---
+HB = [{"id": "h", "name": "HBL", "balance": 50000}]
+out = bot.record("923001234567", "SMS1", {"kind": "expense", "amount": 2000, "name": "POS purchase", "account": "HBL"}, HB, "PKR 2,000.00 debited from HBL a/c via POS. Avl Bal PKR 48,000.00")
+assert "Matches the bank" in out, out
+out = bot.record("923001234567", "SMS2", {"kind": "expense", "amount": 1000, "name": "ATM", "account": "HBL"}, HB, "PKR 1,000 withdrawn. Available balance: 45,500")
+assert "Bank says Rs 45,500" in out and "jin set HBL 45500" in out, out
 print("all checks passed")

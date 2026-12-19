@@ -431,6 +431,11 @@ def record(sender, msg_id, tx, accounts, text="", debts=()):
     if sign < 0:
         try: warn += budget_note(cat) + monthly_note(fields["name"], date)
         except Exception as e: print("budget check failed:", repr(e), flush=True)
+    m_bal = re.search(r"(?:avl\.?|available|avail\.?|current|new)\s*bal(?:ance)?\.?\s*(?:is|:)?\s*(?:pkr|rs\.?)?\s*([\d,]+(?:\.\d+)?)", text or "", re.I)
+    if m_bal:  # forwarded bank SMS: does the bank agree with the app?
+        bank = to_amount(m_bal.group(1))
+        warn += f"\n✅ Matches the bank's balance." if abs(bank - new_bal) < 1 else \
+            f"\n⚠️ Bank says {money(bank, cur(acc))}, app says {money(new_bal, cur(acc))} (off by {money(bank - new_bal, cur(acc))}). Reply *jin set {acc.get('name')} {bank:.0f}* to match."
     return (f"{icon} *{'Expense' if sign < 0 else 'Income'} saved*\n{fields.get('name') or fields.get('source')} · {money(amt, cur(acc))}{fx}\n"
             f"📂 {cat} · 🏦 {acc.get('name')} · 📅 {date}\n💰 {acc.get('name')} balance: {money(new_bal, cur(acc))}{warn}\n_Reply *undo* to remove._")
 
