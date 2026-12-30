@@ -24,7 +24,7 @@ const S = {
 }
 const subs = new Set(), emit = () => subs.forEach(f => f())
 export const auth = {}
-export const onAuthStateChanged = (_, cb) => { cb(null); return () => {} } // like the live site today: nobody signed in
+export const onAuthStateChanged = (_, cb) => { cb(location.hash === '#out' ? null : { uid: 'demo', email: 'demo@example.com' }); return () => {} }
 export const signInWithEmailAndPassword = async () => {}, signOut = async () => {}, sendPasswordResetEmail = async () => {}
 export const useRates = () => ({ fx: { USD: 0.0036, JPY: 0.54 }, crypto: { tether: 280, bitcoin: 27000000 } })
 export function useCollection(name) {

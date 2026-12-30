@@ -1,8 +1,8 @@
 import { initializeApp } from 'firebase/app'
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, clearIndexedDbPersistence, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc, getDocs, query, where } from 'firebase/firestore'
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, waitForPendingWrites, clearIndexedDbPersistence, collection, doc, onSnapshot, writeBatch, increment, runTransaction, getDoc, setDoc, deleteDoc, updateDoc, getDocs, query, where } from 'firebase/firestore'
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut as fbSignOut, sendPasswordResetEmail } from 'firebase/auth'
 import { useEffect, useState } from 'react'
-import { num, today, nextDate } from './money.js'
+import { storedRows, num, today, nextDate } from './money.js'
 
 // Same project and collections as AK Vault v11, so all existing data carries over.
 const app = initializeApp({
@@ -14,7 +14,10 @@ export const auth = getAuth(app)
 export { onAuthStateChanged, signInWithEmailAndPassword, sendPasswordResetEmail }
 // Sign out AND wipe this device's offline copy (shared phones/laptops).
 export async function signOut() {
-  await fbSignOut(auth); await terminate(db).catch(() => {}); await clearIndexedDbPersistence(db).catch(() => {})
+  const synced = await Promise.race([waitForPendingWrites(db).then(() => true), new Promise(r => setTimeout(r, 5000))])
+  if (!synced && !confirm('Some entries made offline have not synced yet. Sign out anyway and lose them?')) return
+  await fbSignOut(auth); await terminate(db).catch(() => {})
+  await clearIndexedDbPersistence(db).catch(() => alert('AK Vault is open in another tab. Close it, or this device keeps an offline copy.'))
   Object.keys(localStorage).filter(k => k.startsWith('ak_')).forEach(k => localStorage.removeItem(k)); location.reload()
 }
 
@@ -27,7 +30,8 @@ export function useCollection(name, on) {
   const [state, set] = useState({ docs: [], ready: false })
   useEffect(() => {
     if (!on) return
-    return onSnapshot(collection(db, P + name), s => set({ docs: s.docs.map(d => ({ id: d.id, ...d.data() })), ready: true }),
+    // Accounts: "empty" only counts once the server says so, or an offline first start would look like a wiped vault.
+    return onSnapshot(collection(db, P + name), { includeMetadataChanges: name === 'accounts' }, s => set({ docs: s.docs.map(d => ({ id: d.id, ...d.data() })), ready: !(name === 'accounts' && s.empty && s.metadata.fromCache) }),
       e => { console.error(name, e); set(x => ({ ...x, ready: true, error: e.code })) })
   }, [name, on])
   return state
@@ -104,22 +108,24 @@ export async function addToGoal(goal, amount) {
 }
 
 // Lending money takes it out of an account; borrowing puts it in.
-export async function addDebt(x, accountId) {
+// rate: value of 1 account unit in the base currency (debts are kept in base; a dollar account moves dollars).
+export async function addDebt(x, accountId, rate = 1) {
+  const delta = accountId ? (x.type === 'owes_me' ? -1 : 1) * num(x.amount) / rate : 0
   const b = writeBatch(db)
-  b.set(ref('debts'), { ...x, amount: num(x.amount), principal: num(x.amount), accountId: accountId || '', createdAt: now() })
-  if (accountId) bal(b, accountId, (x.type === 'owes_me' ? -1 : 1) * num(x.amount))
+  b.set(ref('debts'), { ...x, amount: num(x.amount), principal: num(x.amount), accountId: accountId || '', accountDelta: delta, createdAt: now() })
+  bal(b, accountId, delta)
   await b.commit()
 }
 
 // Reads the debt in a transaction so a WhatsApp payment at the same moment isn't overwritten.
-export async function payDebt(debt, amount, accountId) {
+export async function payDebt(debt, amount, accountId, rate = 1) {
   await runTransaction(db, async tx => {
     const cur = (await tx.get(ref('debts', debt.id))).data()
     if (!cur) throw new Error('This debt was deleted')
     if (cur.settled || !(num(cur.amount) > 0)) throw new Error('This debt is already settled')
     if (!(num(amount) > 0)) throw new Error('Enter an amount above 0')
     const pay = Math.min(num(amount), num(cur.amount)), left = num(cur.amount) - pay
-    const delta = accountId ? (cur.type === 'i_owe' ? -1 : 1) * pay : 0 // paying back = money out, being paid = money in
+    const delta = accountId ? (cur.type === 'i_owe' ? -1 : 1) * pay / rate : 0 // paying back = money out, being paid = money in
     tx.set(ref('debtpayments'), { debtId: debt.id, person: cur.person, amount: pay, date: today(), accountId: accountId || '', accountDelta: delta, createdAt: now() })
     tx.update(ref('debts', debt.id), left <= 0 ? { amount: 0, settled: true, settledAt: now() } : { amount: left })
     bal(tx, accountId, delta)
@@ -146,7 +152,7 @@ export async function deleteDebt(debt) {
     if (!cur) throw new Error('Already deleted')
     const mine = (await Promise.all(ids.map(id => tx.get(ref('debtpayments', id))))).filter(s => s.exists()).map(s => ({ id: s.id, ...s.data() }))
     const orig = cur.principal ?? num(cur.amount) + mine.reduce((s, p) => s + num(p.amount), 0) // principal: edits to "remaining" don't change money moved
-    if (cur.accountId) bal(tx, cur.accountId, (cur.type === 'owes_me' ? 1 : -1) * num(orig))
+    if (cur.accountId) bal(tx, cur.accountId, cur.accountDelta != null ? -num(cur.accountDelta) : (cur.type === 'owes_me' ? 1 : -1) * num(orig))
     for (const p of mine) { bal(tx, p.accountId, -num(p.accountDelta ?? (p.accountId ? (cur.type === 'i_owe' ? -1 : 1) * num(p.amount) : 0))); tx.delete(ref('debtpayments', p.id)) }
     tx.delete(ref('debts', debt.id))
   })
@@ -209,7 +215,8 @@ export async function bumpTags(tags, known) {
   if (tags.length) await b.commit()
 }
 
-export const backupAll = (data) => JSON.stringify({ app: 'AK-Vault', version: 12, exportedAt: now(), data }, null, 1)
+// d is what the screens show (foreign money converted, live prices): save the stored units, or a restore would turn yen into rupees.
+export const backupAll = d => JSON.stringify({ app: 'AK-Vault', version: 12, exportedAt: now(), data: Object.fromEntries(COLLECTIONS.map(c => [c, storedRows(c, d[c])])) }, null, 1)
 // Replaces the vault with the backup (merging would rewind recurring dates and re-book bills).
 export async function restoreAll(json, current = {}) {
   const { app, data } = JSON.parse(json)
@@ -229,8 +236,8 @@ export function useRates(base, cryptoIds) {
     if (rates && rates.ids === ids && Date.now() - rates.at < 36e5) return
     let live = true
     Promise.all([
-      fetch(`https://open.er-api.com/v6/latest/${base}`).then(r => r.json()).then(j => j.rates).catch(() => rates?.fx),
-      ids ? fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=${base.toLowerCase()}`).then(r => r.json())
+      fetch(`https://open.er-api.com/v6/latest/${base}`, { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.rates).catch(() => rates?.fx),
+      ids ? fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=${base.toLowerCase()}`, { signal: AbortSignal.timeout(8000) }).then(r => r.json())
         .then(j => Object.fromEntries(Object.entries(j).map(([k, v]) => [k, v[base.toLowerCase()]]))).catch(() => rates?.crypto) : {},
     ]).then(([fx, crypto]) => {
       if (!live || !fx) return

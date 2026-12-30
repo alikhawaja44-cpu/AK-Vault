@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { Home as HomeI, List, BarChart3, Target, HandCoins, Plus, Bell, Eye, EyeOff, Settings as Gear, Delete, Fingerprint } from 'lucide-react'
+import { Home as HomeI, List, BarChart3, Target, HandCoins, Plus, Bell, Eye, EyeOff, Settings as Gear } from 'lucide-react'
 import { Ctx, useApp as useCtx, useToasts, useSheet, Head, Field, Input } from './ui.jsx'
 import { Home, History, Insights, Plan, Wealth } from './views.jsx'
 import { Settings, THEMES, applyTheme } from './settings.jsx'
 import { TxForm, SplitForm, TransferForm } from './forms.jsx'
 import * as db from './db.js'
-import { sha256, sum, month, today, cat, CURRENCIES, ymd, dateOf, num, CRYPTO, perUnit } from './money.js'
+import { sum, month, today, cat, CURRENCIES, ymd, dateOf, num, CRYPTO, perUnit } from './money.js'
 
 // PKR/INR use lakh grouping (1,82,500); others the usual 182,500.
 const fmtNum = (n, code) => Math.abs(Math.round(Number(n || 0) * 100) / 100).toLocaleString(code === 'PKR' || code === 'INR' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2, minimumFractionDigits: Math.round(Number(n || 0) * 100) % 100 ? 2 : 0 }) // 1,250.50 not 1,250.5
@@ -15,7 +15,7 @@ export default function App() {
   useEffect(() => db.onAuthStateChanged(db.auth, setUser), [])
   useEffect(() => applyTheme(THEMES.find(t => t.id === localStorage.getItem('ak_theme')) || THEMES[0]), [])
   if (user === undefined) return <div className="lock"><div className="skel" style={{ width: 120, height: 120, borderRadius: 30 }} /></div>
-  return <Vault user={user} /> // PIN is the front door; sign-in only appears once the database is locked (SECURITY.md)
+  return user ? <Vault user={user} /> : <Login />
 }
 
 function Login() {
@@ -35,22 +35,21 @@ function Login() {
   </form>
 }
 
-function useData(on, locked) {
+function useData(on) {
   const r = {}
-  for (const c of db.COLLECTIONS) r[c] = db.useCollection(c, c === 'settings' || !locked ? on : null) // fixed list, so hook order is stable; only the PIN loads before unlock
+  for (const c of db.COLLECTIONS) r[c] = db.useCollection(c, on) // fixed list, so hook order is stable
   return r
 }
 
 function Vault({ user }) {
-  const locked = false // email sign-in is the lock (one password, no PIN)
-  const raw = useData(user?.uid || 'open', locked) // resubscribe after signing in
+  const raw = useData(user.uid)
   const [toast, toasts] = useToasts()
   const [open, close, sheet] = useSheet()
   const [tab, setTab] = useState('home'), [histTab, setHistTab] = useState('all'), [wealthTab, setWealthTab] = useState('debts')
   const [hide, setHide] = useState(() => localStorage.getItem('ak_hide') === '1')
   const [currency, setCurrency] = useState(() => CURRENCIES.find(c => c.code === localStorage.getItem('ak_currency')) || CURRENCIES[0])
   const [name, setName] = useState(() => localStorage.getItem('ak_profile_name') || 'AK')
-  const ready = raw.accounts.ready && raw.settings.ready
+  const ready = Object.values(raw).every(x => x.ready) // a half-loaded vault looks like an empty one
   const denied = Object.values(raw).find(x => x.error)?.error
 
   const docs = db.COLLECTIONS.map(c => raw[c].docs)
@@ -76,20 +75,20 @@ function Vault({ user }) {
   db.setKnownAccounts(d.accounts.map(a => a.id))
   const fmt = useCallback(n => hide ? '••••' : `${num(n) < 0 ? '−' : ''}${currency.symbol} ${fmtNum(n, currency.code)}`, [hide, currency])
 
-  // Overdue recurring rules + daily net-worth snapshot, once per session after unlock.
+  // Overdue recurring rules + daily net-worth snapshot, once per session.
   const ran = useRef(false)
   const due = d.recurring.filter(r => !r.paused && r.nextDate && r.nextDate <= today()).map(r => r.id + r.nextDate).join()
-  useEffect(() => { // books due rules on unlock and right after a rule is saved; the transaction prevents double-booking
-    if (locked || !ready || !raw.recurring.ready || !due) return
+  useEffect(() => { // books due rules on opening and right after a rule is saved; the transaction prevents double-booking
+    if (!ready || !due) return
     db.runRecurring(d.recurring, d.accounts).then(n => n && toast(`🔁 ${n} recurring entr${n > 1 ? 'ies' : 'y'} booked`, 'success')).catch(e => console.error('recurring', e))
-  }, [locked, ready, raw.recurring.ready, due]) // eslint-disable-line
+  }, [ready, due]) // eslint-disable-line
   useEffect(() => {
-    if (locked || !ready || !raw.nwhistory.ready || ran.current) return
+    if (!ready || ran.current) return
     ran.current = true
     if (d.accounts.length) db.snapshotNetWorth(d.netWorth, d.nwhistory).catch(() => {})
     d.accounts.filter(a => typeof a.balance !== 'number').forEach(a => db.setBalance(a.id, a.balance)) // increment() would wipe a string balance
     d.goals.filter(g => typeof g.saved !== 'number').forEach(g => db.update('goals', g.id, { saved: num(g.saved) }))
-  }, [locked, ready, raw.nwhistory.ready]) // eslint-disable-line
+  }, [ready]) // eslint-disable-line
 
 
   const alerts = useMemo(() => {
@@ -105,9 +104,8 @@ function Vault({ user }) {
   const go = (t, h) => { setTab(t); if (h) t === 'wealth' ? setWealthTab(h) : setHistTab(h); scrollTo(0, 0) }
   const ctx = { d, fmt, toast, open, close, user, currency, setCurrency, name, setName, hide }
 
-  if (denied === 'permission-denied' && !user) return <Login />
   if (denied === 'permission-denied') return <div className="lock"><h2>No access</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Signed in as {user.email}, but the database rules don't allow this account. Add it to the Firestore rules (see SECURITY.md).</p><button className="btn ghost" onClick={() => db.signOut()}>Sign out</button></div>
-  if (denied) return <div className="lock"><div style={{ fontSize: 40 }}>⚠️</div><h2>Can't load your vault</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Firebase said “{denied}”. Your data is safe — nothing was changed.</p><button className="btn" onClick={() => location.reload()}>Retry</button></div> // never show an empty vault (or accept PIN 1234) on a load error
+  if (denied) return <div className="lock"><div style={{ fontSize: 40 }}>⚠️</div><h2>Can't load your vault</h2><p className="sub" style={{ textAlign: 'center', maxWidth: 340 }}>Firebase said “{denied}”. Your data is safe — nothing was changed.</p><button className="btn" onClick={() => location.reload()}>Retry</button></div> // never show an empty vault on a load error
 
   const nav = [['home', HomeI, 'Home'], ['history', List, 'History'], ['add'], ['wealth', HandCoins, 'Money'], ['plan', Target, 'Plan']]
   return <Ctx.Provider value={ctx}>

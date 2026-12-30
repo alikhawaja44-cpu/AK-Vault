@@ -53,9 +53,6 @@ select.inp { appearance: none; } textarea.inp { min-height: 70px; resize: vertic
 .toast.error { border-color: rgba(244,63,94,.5); } .toast.success { border-color: rgba(16,185,129,.5); } .toast.warning { border-color: rgba(245,158,11,.5); }
 
 .lock { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; }
-.dots { display: flex; gap: 14px; } .dots i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(var(--text), .3); transition: all .15s; } .dots i.on { background: rgb(var(--p)); border-color: rgb(var(--p)); transform: scale(1.1); }
-.dots.shake { animation: shake .4s; }
-.pad { display: grid; grid-template-columns: repeat(3, 72px); gap: 14px; } .pad button { height: 72px; border-radius: 50%; font-size: 24px; font-weight: 700; background: rgba(var(--text), .05); border: 1px solid rgba(var(--text), .06); } .pad button:active { background: rgba(var(--p), .25); }
 .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; } .cal div { aspect-ratio: 1; border-radius: 8px; font-size: 10px; display: grid; place-items: center; font-weight: 700; }
 .ring { --v: 50; width: 92px; height: 92px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(rgb(var(--p)) calc(var(--v) * 1%), rgba(var(--text), .08) 0); flex: none; }
 .ring > div { width: 76px; height: 76px; border-radius: 50%; background: rgb(var(--card)); display: grid; place-items: center; font-size: 26px; font-weight: 800; }
@@ -63,6 +60,7 @@ select.inp { appearance: none; } textarea.inp { min-height: 70px; resize: vertic
 
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes fade { from { opacity: 0; } } @keyframes up { from { transform: translateY(40px); opacity: .4; } } @keyframes drop { from { transform: translateY(-12px); opacity: 0; } }
-@keyframes shake { 25%, 75% { transform: translateX(-8px); } 50% { transform: translateX(8px); } } @keyframes sk { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 :focus-visible { outline: 2px solid rgb(var(--p)); outline-offset: 2px; }
+
+.chip.act { min-height: 36px; padding: 0 14px; }
