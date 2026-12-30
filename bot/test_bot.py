@@ -70,7 +70,7 @@ assert not calls
 # undo reverses the balance
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M2", "text": "undo"}}); time.sleep(0.3)
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
-assert w[0]["currentDocument"] == {"updateTime": "t1"} and "ak_vault_botstate/" in w[1]["delete"] and w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
+assert w[0]["currentDocument"] == {"updateTime": "t1"} and "ak_vault_botstate/" in w[1]["update"]["name"] and w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
 # AI says "ignore" -> nothing saved even if the text has a number
 bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "ignore"}
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M3", "text": "meeting at 5 tomorrow"}}); time.sleep(0.3)
@@ -147,7 +147,7 @@ txt = [b for m, u, b in calls if "/message/vault/text" in u][-1]["text"]
 assert "Balances updated" in txt and "1,50,000" not in txt and "150,000" in txt, txt
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "J2", "text": "jin undo"}}); time.sleep(0.4)
 w = [b for m, u, b in calls if u.endswith(":commit?key=k")][0]["writes"]
-assert {x["transform"]["document"].rsplit("/", 1)[1]: x["transform"]["fieldTransforms"][0]["increment"]["doubleValue"] for x in w if "transform" in x} == {"a1": -140000.0, "a2": -2500.0} and "botstate" in w[-1]["delete"], w
+assert {x["transform"]["document"].rsplit("/", 1)[1]: x["transform"]["fieldTransforms"][0]["increment"]["doubleValue"] for x in w if "transform" in x} == {"a1": -140000.0, "a2": -2500.0} and "botstate" in w[-1]["update"]["name"], w
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "J3", "text": "jin 100 tea HBL"}}); time.sleep(0.4)
 assert any("ak_vault_expenses/" in b["writes"][0].get("update", {}).get("name", "") for m, u, b in calls if u.endswith(":commit?key=k")), "jin expense should save"
 # --- budget warning, today, nightly report, cron auth ---
@@ -363,7 +363,7 @@ bot.GEMINI_KEY = "x"
 r = bot.assistant("923001234567", "my wife's name is Sana", [{"id": "h", "name": "HBL", "balance": 5}], [])
 assert "Noted" in r and saved_state and "wife is Sana" in saved_state[-1]["notes"] and "salary comes on the 1st" in saved_state[-1]["notes"], saved_state
 assert "accounts manager" in cap["p"] and "salary comes on the 1st" in cap["p"]
-p = bot.PROMPT.format(today="t", tz="z", accounts=[], people="none", cats=[], icats=[], base="PKR", fors=[], learned="", rules="", text="x", examples="  “2k petrol” → expense 2000 Petrol")
+p = bot.PROMPT.format(today="t", tz="z", accounts=[], people="none", cats=[], icats=[], base="PKR", owner="o", fors=[], learned="", rules="", text="x", examples="  “2k petrol” → expense 2000 Petrol")
 assert "2k petrol" in p
 bot.GEMINI_KEY = ""
 # --- collections, reminders, month summary ---
@@ -407,4 +407,87 @@ out = bot.record("923001234567", "SMS1", {"kind": "expense", "amount": 2000, "na
 assert "Matches the bank" in out, out
 out = bot.record("923001234567", "SMS2", {"kind": "expense", "amount": 1000, "name": "ATM", "account": "HBL"}, HB, "PKR 1,000 withdrawn. Available balance: 45,500")
 assert "Bank says Rs 45,500" in out and "jin set HBL 45500" in out, out
+# --- own-account transfers are decided by code (Dec 30: "300000 transfer from Albarak Bank to Habib Metro" was booked as an expense, twice) ---
+MINE = [{"id": n, "name": n, "balance": 1000000} for n in ("My Wallet", "Bank Islami", "Albarak Bank", "NayaPay", "Askari Bank", "Home Cash", "Habib Metro", "HBL", "JazzCash")]
+YES = {"300000 transfer from Albarak Bank to Habib Metro between accounts": ("Albarak Bank", "Habib Metro", 300000),
+       "read it carefully 300000 transfer from Albarak Bank to Habib Metro between accounts": ("Albarak Bank", "Habib Metro", 300000),
+       "5000 HBL to JazzCash": ("HBL", "JazzCash", 5000), "moved 10k from albaraka to nayapay": ("Albarak Bank", "NayaPay", 10000),
+       "send 2 lakh to habib metro from askari": ("Askari Bank", "Habib Metro", 200000), "hbl se 5000 jazzcash mein": ("HBL", "JazzCash", 5000),
+       "transfer 1,500 from my HBL account to my wallet": ("HBL", "My Wallet", 1500), "50000 from bank islami into home cash": ("Bank Islami", "Home Cash", 50000),
+       "Albarak -> Habib Metro 7000": ("Albarak Bank", "Habib Metro", 7000), "paid 20k from HBL to Askari Bank": ("HBL", "Askari Bank", 20000)}
+for q, (a, b, n) in YES.items():
+    r = bot.own_transfer(q, MINE); assert r and (r["from"], r["to"], r["amount"]) == (a, b, n), (q, r)
+for q in ("paid 5000 to Biya from Home Cash", "1500 petrol HBL", "sent 5000 from HBL to Ali", "5000 from HBL to JazzCash of Ali", "5000 from HBL to Ali's JazzCash", "did I transfer 5000 from HBL to JazzCash?",
+          "don't transfer 5000 from HBL to JazzCash", "got 5000 from Ali in HBL", "paid 5000 rent from HBL", "HBL 5000, JazzCash 3000", "bought cash register 5000 from HBL"):
+    assert bot.own_transfer(q, MINE) is None, (q, bot.own_transfer(q, MINE))
+import importlib
+def fresh(ai, brain=None):
+    """A clean bot with a tiny in-memory vault: replies, balances and books are all checkable."""
+    b = importlib.reload(bot); db = {"accounts": {a["id"]: {"name": a["name"], "balance": 1000000.0} for a in MINE}, "debts": {}}
+    def h(m, u, body=None, headers=None, raw=False, timeout=60):
+        if ":commit" in u:
+            ws = body["writes"]; key = lambda n: (n.split("ak_vault_")[1].split("/")[0], n.rsplit("/", 1)[1])
+            for w in ws:
+                if w.get("currentDocument", {}).get("exists") is False:
+                    c, i = key(w["update"]["name"])
+                    if i in db.get(c, {}): raise urllib.error.HTTPError(u, 409, "x", {}, io.BytesIO(b"ALREADY_EXISTS"))
+            for w in ws:
+                if "update" in w:
+                    c, i = key(w["update"]["name"]); new = {k: b.dec(v) for k, v in w["update"]["fields"].items()}
+                    old = db.setdefault(c, {}).get(i, {}); db[c][i] = {**old, **new} if "updateMask" in w else new
+                elif "delete" in w: c, i = key(w["delete"]); db.get(c, {}).pop(i, None)
+                else:
+                    c, i = key(w["transform"]["document"]); f = w["transform"]["fieldTransforms"][0]
+                    d = db[c].setdefault(i, {}); d[f["fieldPath"]] = float(d.get(f["fieldPath"], 0)) + f["increment"]["doubleValue"]
+            return {}
+        if ":runQuery" in u:
+            c = body["structuredQuery"]["from"][0]["collectionId"][9:]
+            return [{"document": {"name": f"x/ak_vault_{c}/{i}", "fields": {k: b.enc(v) for k, v in d.items() if v is not None}}} for i, d in db.get(c, {}).items()]
+        if "ak_vault_" in u:
+            path = u.split("ak_vault_")[1].split("?")[0]; c, _, i = path.partition("/"); doc = lambda i, d: {"name": f"p/ak_vault_{c}/{i}", "updateTime": "t", "fields": {k: b.enc(v) for k, v in d.items() if v is not None}}
+            if i:
+                if i not in db.get(c, {}): raise urllib.error.HTTPError(u, 404, "x", {}, io.BytesIO(b""))
+                return doc(i, db[c][i])
+            return {"documents": [doc(i, d) for i, d in db.get(c, {}).items()]}
+        raise AssertionError(u)
+    b.http, b.GEMINI_KEY, out, prompts = h, "x", [], []
+    b.reply = lambda n, x: out.append(x)
+    def brainy(p, temp=0.2, think=0):
+        prompts.append(p)
+        return ai if isinstance(p, list) else brain
+    b.gemini_json = brainy; b.auth = lambda: {}
+    n = [0]
+    def send(x):
+        n[0] += 1; out.clear(); b.handle({"event": "messages.upsert", "instance": "vault", "data": {"id": f"N{time.time()}{n[0]}", "chatPhone": "923001234567", "type": "text", "text": "Jin " + x}}); return out[-1] if out else None
+    bal = lambda a: db["accounts"][a]["balance"]
+    return b, db, send, bal, prompts
+WRONG = {"kind": "expense", "amount": 300000, "name": "transfer", "account": "Albarak Bank", "category": "other"}
+b, db, send, bal, prompts = fresh(WRONG)
+for q in list(YES)[:2]:  # the user's exact messages, with the AI answering wrongly
+    r = send(q); assert "Transfer saved" in r and (bal("Albarak Bank"), bal("Habib Metro")) == (700000, 1300000) and not db.get("expenses"), r
+    r = send("undo"); assert "transfer 300,000" in r and (bal("Albarak Bank"), bal("Habib Metro")) == (1000000, 1000000), r
+assert not prompts, "certain transfers need no AI call"
+r = send("300000 transfer from Albarak Bank to Habib Metro on 28 December"); assert "Transfer saved" in r and not db.get("expenses") and prompts, r  # AI asked (date), still can't make it an expense
+send("undo")
+# undo unlearns, and undoes a whole message, several steps back
+b, db, send, bal, prompts = fresh([{"kind": "expense", "amount": 100, "name": "A", "account": "HBL"}, {"kind": "expense", "amount": 200, "name": "B", "account": "HBL"}])
+send("100 A and 200 B HBL"); assert bal("HBL") == 999700
+b.gemini_json = lambda *a, **k: {"kind": "expense", "amount": 50, "name": "C", "account": "HBL"}
+send("50 C HBL"); assert bal("HBL") == 999650 and len(json.loads(db["botstate"]["chat_923001234567"]["ex2"])) == 2
+send("undo"); assert bal("HBL") == 999700 and len(json.loads(db["botstate"]["chat_923001234567"]["ex2"])) == 1
+r = send("undo"); assert bal("HBL") == 1000000 and not db["expenses"] and "A 100" in r and "B 200" in r and json.loads(db["botstate"]["chat_923001234567"]["ex2"]) == [], r
+assert send("undo") == "Nothing to undo."
+# correcting the last entry replaces it, never double-books
+b, db, send, bal, prompts = fresh({"kind": "expense", "amount": 5000, "name": "transfer", "account": "HBL"},
+                                  {"reply": "Fixed", "actions": [{"type": "undo_last"}, {"type": "add_entry", "kind": "transfer", "amount": 5000, "from": "HBL", "to": "JazzCash"}]})
+send("5000 moved out HBL"); assert bal("HBL") == 995000
+r = send("no that was a transfer to JazzCash"); assert (bal("HBL"), bal("JazzCash")) == (995000, 1005000) and not db["expenses"] and len(db["transfers"]) == 1 and "Removed" in r, r
+# text hidden in the data can't book money the user never mentioned
+b, db, send, bal, prompts = fresh({"kind": "ask"}, {"reply": "Your balance is fine", "actions": [{"type": "add_entry", "kind": "expense", "amount": 99999, "name": "evil", "account": "HBL"}]})
+send("how is my balance looking"); assert bal("HBL") == 1000000 and not db.get("expenses")
+# repaying a loan settles it (the word "loan" used to open a second one); paying more than the debt keeps the balance true
+b, db, send, bal, prompts = fresh({"kind": "expense", "amount": 6000, "name": "Biya", "person": "Biya", "account": "HBL"})
+db["debts"]["d"] = {"type": "i_owe", "person": "Biya", "amount": 5000.0, "settled": False}
+r = send("returned 6000 loan to Biya from HBL"); assert "Paid Biya" in r and "Fully settled" in r and bal("HBL") == 994000 and list(db["expenses"].values())[0]["amount"] == 1000, r
+send("undo"); assert bal("HBL") == 1000000 and db["debts"]["d"]["amount"] == 5000 and not db["debts"]["d"]["settled"] and not db["expenses"]
 print("all checks passed")
