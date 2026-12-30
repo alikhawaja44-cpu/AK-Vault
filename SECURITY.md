@@ -1,29 +1,14 @@
-# Locking down AK Vault (do this once, ~5 minutes)
+# How AK Vault is locked
 
-Until now the database was open: anyone with the app's public Firebase key could read or delete everything.
-Your PIN keeps working the whole time. Once you lock the database (step 4), the app asks for your email + password
-once per device, then it's PIN / Face ID as usual.
-
-## 1. Turn on sign-in
-Firebase console → project **ak-vault** (owner: alikhawaja44@gmail.com; moved from the old open leanaxis-accounts in Dec 2026) → **Authentication** → Get started → **Email/Password** → Enable → Save.
-
-## 2. Create the users
-Authentication → **Users** → **Add user**:
-- you: your email + a strong password (this is what you sign in with on each phone/laptop)
-- the WhatsApp bot: e.g. `vault-bot@aknubes.com` + a long random password (goes in the bot's `BOT_EMAIL` / `BOT_PASSWORD`)
-
-## 2b. Stop strangers signing up
-Authentication → **Settings** → **User actions** → untick **Enable create (sign-up)** → Save.
-(The app's key is public, so without this anyone could create an account.)
-
-## 3. Lock the database
-Firestore Database → **Rules**. Copy the two **User UID**s from Authentication → Users (your user and the bot), put them in, then **Publish**:
+- **One lock:** your email + password (Firebase project **ak-vault**, owner alikhawaja44@gmail.com). There is no PIN.
+- **Firestore rules** allow only two users: you and the WhatsApp bot. The Firebase web key in the app is public by design; it opens nothing without a login.
+- **Bot secrets** (Gemini key, AK WA key, webhook secret, bot password) live only in Vercel's environment variables.
+- **Strangers can't sign up:** Authentication → Settings → User actions → "Enable create (sign-up)" stays off.
 
 ```
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // AK Vault: only you and your bot
     match /{col}/{id} {
       allow read, write: if col.matches('ak_vault_.*')
         && request.auth != null
@@ -33,13 +18,9 @@ service cloud.firestore {
 }
 ```
 
-⚠️ Before publishing, look at the rules that are there now. If another app (e.g. Faizan/Hassan/Biya Vault) uses this
-same Firebase project, its collections need their own `match` block or that app stops working. If the old rules contain
-`match /{document=**} { allow read, write: if true; }`, that line is what leaves everything open, so it has to go.
+If you recreate a user in Authentication, its UID changes: put the new one in the rules and Publish.
 
-## 4. Check
-Open the app: it now asks for your email + password (from step 2). Sign in, then your PIN.
-In a private/incognito window, without signing in, you must see only the sign-in screen and no data.
-Send `balance` to the bot: it should still answer (that confirms the bot login works).
+**Backups:** every Sunday the bot sends the whole vault as a file to your own WhatsApp (`jin backup` sends one now).
+Restore it in the app: Settings → Restore backup. Never put a backup in this repository: it is public.
 
-The old 4-digit PIN hash was readable by anyone while the rules were open, so **change your PIN** after step 3 (Settings → Change PIN).
+**Forgot the password:** sign-in screen → Forgot password. **Lost phone:** change the password; other devices lose access within an hour.

@@ -156,10 +156,9 @@ export function zakat(wealth, silverPerTola) {
   return { nisab, due: nisab > 0 && wealth >= nisab ? wealth * 0.025 : 0 }
 }
 
-export async function sha256(s) {
-  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
-  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('')
-}
 
 // Same amount in the base currency (falls back to the raw number when the rate is unknown, e.g. offline first run).
 export const inBase = (amount, code, base, rates) => num(amount) * (perUnit(code, base, rates) ?? 1)
+
+// Rows as Firestore has them: the screens hold converted amounts (yen shown in rupees) and live prices.
+export const storedRows = (col, rows = []) => rows.map(x => x._orig || x).map(({ live, ...x }) => { if (col === 'accounts') delete x.value; return x })

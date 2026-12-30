@@ -8,6 +8,13 @@ import * as db from './db.js'
 
 const accOpts = accounts => [{ v: '', l: 'Select account' }, ...accounts.map(a => ({ v: a.id, l: `${a.name}` }))]
 
+// Value of 1 unit of this account in the base currency; refuses to guess when there is no rate.
+const rateOf = (d, id) => {
+  const r = perUnit(d.accounts.find(a => a.id === id)?.currency, d.base, d.rates)
+  if (!r) throw new Error('No exchange rate right now. Try again in a minute.')
+  return r
+}
+
 function CatGrid({ list, value, onChange }) {
   return <div className="catgrid">{list.map(c => <button type="button" key={c.id} className={value === c.id ? 'on' : ''} onClick={() => onChange(c.id)}><b>{c.icon}</b>{c.name.split(' ')[0]}</button>)}</div>
 }
@@ -165,7 +172,7 @@ export function DebtForm({ item, onClose }) {
       { k: 'phone', label: 'WhatsApp number (optional, for reminders)', type: 'tel', placeholder: '92300…' },
       { k: 'amount', label: item ? 'Remaining amount' : 'Amount', type: 'number', min: '0', required: true }, { k: 'dueDate', label: 'Due date', type: 'date' },
       ...(item ? [] : [{ k: 'accountId', label: 'Money left / came into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]), { k: 'note', label: 'Note' }]}
-    onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type || item?.type || 'owes_me', note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId); toast('Saved', 'success') }}
+    onSubmit={async v => { const x = { person: v.person, phone: (v.phone || '').replace(/\D/g, ''), type: v.type || item?.type || 'owes_me', note: v.note || '', dueDate: v.dueDate || '', amount: num(v.amount) }; item ? await db.update('debts', item.id, x) : await db.addDebt(x, v.accountId, rateOf(d, v.accountId)); toast('Saved', 'success') }}
     onDelete={item && (() => db.deleteDebt(item))} />
     {paid.length > 0 && <><h3>Payments</h3>{paid.map(p => <div key={p.id} className="row between mut" style={{ padding: '4px 0' }}><span>{p.date}{String(p.note || '').startsWith('WhatsApp') ? ' 💬' : ''}</span><span className="row" style={{ gap: 8 }}><span className="num">{fmt(p.amount)}</span>
       <button type="button" className="chip" onClick={async () => { if (confirm(`Undo this ${fmt(p.amount)} payment? The debt and account go back.`)) { try { await db.deletePayment(p, item); toast('Payment undone', 'success'); onClose() } catch (x) { toast(x.message, 'error') } } }}>Undo</button></span></div>)}</>}</>
@@ -176,7 +183,7 @@ export function PayDebtForm({ debt, onClose }) {
   return <SimpleForm title={`Payment · ${debt.person}`} onClose={onClose} submit="Record payment" initial={{ amount: debt.amount, accountId: '' }}
     fields={[{ k: 'amount', label: `Amount (remaining ${fmt(debt.amount)})`, type: 'number', min: '0.01', required: true },
       { k: 'accountId', label: debt.type === 'i_owe' ? 'Paid from account (optional)' : 'Received into account (optional)', options: [{ v: '', l: "Don't change any balance" }, ...d.accounts.map(a => ({ v: a.id, l: a.name }))] }]}
-    onSubmit={async v => { await db.payDebt(debt, Math.min(num(v.amount), num(debt.amount)), v.accountId); toast(num(v.amount) > num(debt.amount) ? `Recorded ${fmt(debt.amount)}: the extra wasn't owed` : 'Payment recorded', 'success') }} />
+    onSubmit={async v => { await db.payDebt(debt, Math.min(num(v.amount), num(debt.amount)), v.accountId, rateOf(d, v.accountId)); toast(num(v.amount) > num(debt.amount) ? `Recorded ${fmt(debt.amount)}: the extra wasn't owed` : 'Payment recorded', 'success') }} />
 }
 
 export function InvestmentForm({ item, onClose }) {

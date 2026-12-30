@@ -70,7 +70,7 @@ assert not calls
 # undo reverses the balance
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M2", "text": "undo"}}); time.sleep(0.3)
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
-assert w[0]["currentDocument"] == {"updateTime": "t1"} and "ak_vault_botstate/" in w[1]["update"]["name"] and w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
+assert w[0]["currentDocument"] == {"updateTime": "t1"} and "ak_vault_botstate/" in w[-1]["update"]["name"] and w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 1500.0}
 # AI says "ignore" -> nothing saved even if the text has a number
 bot.GEMINI_KEY = "x"; bot.ai_extract = lambda *a: {"kind": "ignore"}
 calls.clear(); post({**msg, "data": {**msg["data"], "id": "M3", "text": "meeting at 5 tomorrow"}}); time.sleep(0.3)
@@ -111,7 +111,7 @@ old_http = bot.http
 bot.http = lambda m, u, b=None, headers=None, raw=False, timeout=60: (calls.append((m, u, b)), {"fields": {"col": {"stringValue": "debtpayments"}, "id": {"stringValue": "p"}}} if "botstate" in u and m == "GET" else PAY if m == "GET" else {})[1]
 calls.clear(); assert "Removed" in bot.command("x", "undo")
 w = next(b for m, u, b in calls if u.endswith(":commit?key=k"))["writes"]
-assert w[2]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0} and w[4]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0}
+assert w[1]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0} and w[3]["transform"]["fieldTransforms"][0]["increment"] == {"doubleValue": 3000.0}
 bot.http = old_http
 # bills lists due recurring + debts
 bot.fs_list = lambda c: [{"name": "Rent", "amount": 45000, "nextDate": "2000-01-01", "type": "expense"}] if c == "recurring" else [{"person": "Bilal", "amount": 500, "type": "owes_me", "dueDate": "2000-01-02"}]
@@ -431,6 +431,9 @@ def fresh(ai, brain=None):
                 if w.get("currentDocument", {}).get("exists") is False:
                     c, i = key(w["update"]["name"])
                     if i in db.get(c, {}): raise urllib.error.HTTPError(u, 409, "x", {}, io.BytesIO(b"ALREADY_EXISTS"))
+                elif w.get("currentDocument", {}).get("exists"):
+                    c, i = key(w.get("delete") or w["update"]["name"])
+                    if i not in db.get(c, {}): raise urllib.error.HTTPError(u, 404, "x", {}, io.BytesIO(b"NOT_FOUND"))
             for w in ws:
                 if "update" in w:
                     c, i = key(w["update"]["name"]); new = {k: b.dec(v) for k, v in w["update"]["fields"].items()}
@@ -490,4 +493,87 @@ b, db, send, bal, prompts = fresh({"kind": "expense", "amount": 6000, "name": "B
 db["debts"]["d"] = {"type": "i_owe", "person": "Biya", "amount": 5000.0, "settled": False}
 r = send("returned 6000 loan to Biya from HBL"); assert "Paid Biya" in r and "Fully settled" in r and bal("HBL") == 994000 and list(db["expenses"].values())[0]["amount"] == 1000, r
 send("undo"); assert bal("HBL") == 1000000 and db["debts"]["d"]["amount"] == 5000 and not db["debts"]["d"]["settled"] and not db["expenses"]
+
+# ---------- council, Dec 2026 ----------
+def run(ai, brain=None, *msgs):
+    v = fresh(ai, brain); return (*v[:4], [v[2](m) for m in msgs])
+books = lambda db: sum(len(db.get(c, {})) for c in ("expenses", "credits", "transfers", "debts", "debtpayments"))
+# amounts with units, rs glued on, Urdu word order
+for q, n in {"3 lakhs transfer from Albarak Bank to Habib Metro": 300000, "3 lacs albarak to habib metro": 300000, "50 thousand from Albarak Bank to Habib Metro": 50000, "50 hazar albarak se habib metro": 50000,
+             "1.5 million from Albarak Bank to Habib Metro": 1500000, "Rs.300000 from Albarak Bank to Habib Metro": 300000, "300000rs from Albarak Bank to Habib Metro": 300000,
+             "Habib Metro mein 300000 Albarak Bank se dale": 300000, "Albarak Bank se 300000 nikal ke Habib Metro mein dale": 300000, "300000 Albarak Bank se Habib Metro ke account mein transfer kiye": 300000,
+             "300000 from Albarak Bank to Habib Metro, not an expense": 300000}.items():
+    r = bot.own_transfer(q, MINE); assert r and (r["from"], r["to"], r["amount"]) == ("Albarak Bank", "Habib Metro", n), (q, r)
+for q in ("undo 5000 HBL to JazzCash", "5000 HBL to JazzCash failed", "5000 HBL to JazzCash booked twice", "cancel the 5000 HBL to JazzCash", "5000 HBL to JazzCash and 5000 rent", "sent 5000 from HBL to JazzCash Ahmed bhai",
+          "Ahmed ne 5000 HBL se JazzCash mein bheje", "credit card bill 25000 from HBL to Habib Metro", "will transfer 5000 HBL to JazzCash"):
+    assert bot.own_transfer(q, MINE) is None, (q, bot.own_transfer(q, MINE))
+for v, n in {"2 million": 2e6, "3 lakhs": 3e5, "20 hazar": 2e4, "1.5 crore": 1.5e7, "5 sau": 500, "5 kg": 5, "10 crates": 10}.items(): assert bot.to_amount(v) == n, (v, bot.to_amount(v))
+EXP = lambda n, a="HBL", **k: {"kind": "expense", "amount": n, "name": "x", "account": a, "category": "other", **k}
+UNDO = {"type": "undo_last"}
+# "update: paid …" is a payment, not a new balance
+b, db, send, bal, _ = run(EXP(5000), None, "update: paid HBL 5000 for rent"); assert bal("HBL") == 995000
+b, db, send, bal, _ = run(EXP(5000), None, "set HBL 3 lakhs"); assert bal("HBL") == 300000
+# corrections: never double-booked, never removed without the replacement
+b, db, send, bal, _ = run(EXP(300000, "Albarak Bank"), {"reply": "ok", "actions": [UNDO, {**EXP(300000, "Albarak Bank"), "type": "add_entry"}]}, "300000 sent Albarak Bank")
+r = send("please correct, 300000 transfer from Albarak Bank to Habib Metro"); assert (bal("Albarak Bank"), bal("Habib Metro")) == (700000, 1300000) and books(db) == 1, r
+b, db, send, bal, _ = run(EXP(5000), {"reply": "ok", "actions": [UNDO, {**EXP(77), "type": "add_entry"}]}, "5000 x HBL")
+r = send("no that was wrong"); assert bal("HBL") == 995000 and "Nothing changed" in r, r
+b, db, send, bal, _ = run(EXP(5000), {"reply": "ok", "actions": [UNDO, {"type": "add_entry", "kind": "transfer", "amount": 5000, "from": "HBL", "to": "HBL"}]}, "5000 x HBL")
+r = send("sorry, 5000 was moved to somewhere"); assert "NOT saved" in r and books(db) == 0 and bal("HBL") == 1000000, r
+real = b.record; send("5000 x HBL")
+b.record = lambda *a, **k: (_ for _ in ()).throw(OSError()); r = send("no, 5000 x HBL again"); assert "NOT saved" in r, r; b.record = real
+b, db, send, bal, _ = run(EXP(5000), {"reply": "Which account was it?", "actions": [UNDO]}, "5000 x HBL"); r = send("no that is wrong"); assert "Which account" in r and bal("HBL") == 995000, r
+two = [{**EXP(100), "name": "Milk"}, {**EXP(200), "name": "Petrol"}]
+b, db, send, bal, _ = run(two, {"reply": "ok", "actions": [{**UNDO, "match": "petrol"}, {**EXP(250), "name": "Petrol", "type": "add_entry"}]}, "100 milk 200 petrol HBL")
+r = send("no petrol was 250"); assert bal("HBL") == 999650 and sorted(e["amount"] for e in db["expenses"].values()) == [100, 250], r
+b, db, send, bal, _ = run(two, {"reply": "ok", "actions": [UNDO, {**EXP(250), "type": "add_entry"}]}, "100 milk 200 petrol HBL"); r = send("no it was 250"); assert "Which one" in r and bal("HBL") == 999700, r
+# expense -> loan: one commit, once, and undo brings the expense back
+L = {"type": "make_loan", "match": "x", "person": "Bilal"}
+b, db, send, bal, _ = run(EXP(5000), {"reply": "ok", "actions": [L, L]}, "5000 x HBL"); b._hist[0] = None
+b.ai_extract = lambda *a: {"kind": "ask"}; r = send("make x a loan"); assert bal("HBL") == 995000 and not db["expenses"] and len(db["debts"]) == 1, (r, db)
+send("undo"); assert bal("HBL") == 995000 and len(db["expenses"]) == 1 and not db["debts"], db
+# undo a loan that was partly repaid in the app
+b, db, send, bal, _ = run({"kind": "lend", "amount": 5000, "person": "Bilal", "account": "HBL"}, None, "lent 5000 to Bilal HBL"); D = next(iter(db["debts"]))
+db["debtpayments"] = {"p": {"debtId": D, "amount": 2000.0, "accountId": "HBL", "accountDelta": 2000.0}}; db["accounts"]["HBL"]["balance"] += 2000
+send("undo"); assert bal("HBL") == 1000000 and books(db) == 0, db
+# an opened account that has money moved in it stays; "unknown" is not zero; currency change can be undone
+b, db, send, bal, _ = run({"kind": "ask"}, {"reply": "ok", "actions": [{"type": "create_account", "name": "Sada", "balance": 0}]}, "open a Sada account"); S = next(i for i in db["accounts"] if i.startswith("wa_"))
+db["accounts"][S]["balance"] = 50000.0; r = send("undo"); assert S in db["accounts"] and "kept" in r, r
+b, db, send, bal, _ = run({"kind": "ask"}, {"reply": "ok", "actions": [{"type": "set_balance", "account": "HBL", "balance": "unknown"}]}, "set my hbl to something"); assert bal("HBL") == 1000000
+b, db, send, bal, _ = fresh({"kind": "ask"}, {"reply": "ok", "actions": [{"type": "set_currency", "account": "Home Cash", "currency": "JPY", "balance": 40000}]}); b._rates.update(fx={"JPY": .5, "USD": 1 / 280}, crypto={}, at=time.time())
+send("change home cash currency to yen"); assert db["accounts"]["Home Cash"]["currency"] == "JPY" and bal("Home Cash") == 40000; send("undo"); assert db["accounts"]["Home Cash"]["currency"] == "PKR" and bal("Home Cash") == 1000000
+# sanity cap in rupees; the user's own typed figure is allowed; "received" can't be negative
+b, db, send, bal, _ = fresh(EXP(4000000, currency="USD")); b._rates.update(fx={"USD": 1 / 280}, crypto={}, at=time.time())
+r = send("paid the thing HBL"); assert "looks wrong" in r and books(db) == 0, r
+b, db, send, bal, _ = run(EXP(9000000), None, "9000000 plot HBL"); assert bal("HBL") == -8000000
+A = [{"id": "h", "name": "HBL", "balance": 1e6}, {"id": "j", "name": "JazzCash", "balance": 0.0}, {"id": "c", "name": "Home Cash", "type": "cash", "balance": 0.0}, {"id": "u", "name": "Binance", "currency": "USD", "balance": 100.0}]
+db["accounts"].update({a["id"]: dict(a) for a in A}); b._rates.update(fx={"USD": 1 / 280}, crypto={}, at=time.time())
+b.record("s", "T1", {"kind": "transfer", "amount": 5000, "received": -28000, "from": "HBL", "to": "JazzCash"}, A); assert db["accounts"]["j"]["balance"] == 5000
+b.record("s", "T2", {"kind": "transfer", "amount": 20000, "from": "HBL", "to": "Cash"}, A, "withdrew 20000 cash from HBL"); assert db["accounts"]["c"]["balance"] == 20000  # ATM withdrawal is not income
+# $20 from a dollar account pays Rs 5,600 of a rupee debt
+db["debts"]["r"] = {"type": "i_owe", "person": "Biya", "amount": 10000.0, "settled": False}
+r = b.record("s", "T3", {"kind": "expense", "amount": 20, "person": "Biya", "account": "Binance"}, A, "", [{"id": "r", **db["debts"]["r"]}]); assert db["debts"]["r"]["amount"] == 4400 and db["accounts"]["u"]["balance"] == 80, (r, db["debts"])
+# loans: instalments and repayments don't open a loan
+for q in ("paid car loan 25000 from HBL", "returned 5000 loan to Bilal from HBL"):
+    b, db, send, bal, _ = run(EXP(5000, person="Bilal"), None, q); assert not db["debts"] and len(db["expenses"]) == 1, q
+# more than 10 payments on one screenshot: said, not hidden
+b, db, send, bal, r = run([EXP(10) for _ in range(12)], None, "all these HBL"); assert "first 10 of 12" in r[0] and bal("HBL") == 999900, r
+# a failed claim lets the webhook retry through
+b, db, send, bal, _ = fresh(EXP(5000)); good, ev = b.http, {"event": "messages.upsert", "instance": "vault", "data": {"id": "RETRY", "chatPhone": "923001234567", "type": "text", "text": "Jin 5000 x HBL"}}
+def down(*a, **k): raise OSError("firestore down")
+b.http = down
+try: b.handle(ev); assert False, "must raise so the webhook answers 500"
+except OSError: pass
+b.http = good; b.handle(ev); b.handle(ev); assert bal("HBL") == 995000
+# undo list survives two writers: the loser re-reads
+n = [0]
+def racy(m, u, body=None, headers=None, **k):
+    if ":commit" in u and "currentDocument" in body["writes"][0] and "botstate/923" in str(body) and n[0] == 0: n[0] = 1; raise urllib.error.HTTPError(u, 400, "x", {}, io.BytesIO(b"FAILED_PRECONDITION"))
+    return good(m, u, body, headers)
+b.http = racy; k = len(b.recall("923001234567")); b.remember("923001234567", "expenses", "zz"); assert n == [1] and len(b.recall("923001234567")) == k + 1
+# backup file: every collection, app format, no PIN hash, sent once a day at most
+b.http = lambda m, u, body=None, headers=None, **k: files.append(body) or {} if u.endswith("/document") else good(m, u, body, headers); files = []
+db["settings"] = {"s": {"pinHash": "zzz", "a": "1"}}; b.send_backup("92300"); f = json.loads(__import__("base64").b64decode(files[0]["base64"]))
+assert f["app"] == "AK-Vault" and set(f["data"]) == set(b.COLLECTIONS) and "zzz" not in str(f) and {x["id"] for x in f["data"]["accounts"]} == set(db["accounts"])
+assert b.claim("cron_x") and not b.claim("cron_x")
 print("all checks passed")

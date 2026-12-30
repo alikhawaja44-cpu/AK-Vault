@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { zakat, nextDate, occurrences, forecast, health, categoryMemory, likelySubscriptions, toCSV, parseCSV, sha256 } from './money.js'
+import { zakat, nextDate, occurrences, forecast, health, categoryMemory, likelySubscriptions, toCSV, parseCSV, storedRows } from './money.js'
 
 assert.equal(nextDate('2026-01-31', 'monthly'), '2026-02-28')
 assert.equal(nextDate('2028-01-31', 'monthly'), '2028-02-29')
@@ -26,7 +26,6 @@ assert.equal(back.length, 2)
 assert.equal(back.find(r => r.type === 'expense').name, 'Tea, "chai"')
 assert.deepEqual(back.find(r => r.type === 'expense').tags, ['a', 'b'])
 
-assert.equal(await sha256('1234'), '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4')
 assert.equal(nextDate('2026-02-28', 'monthly', 31), '2026-03-31') // stays on month-end
 assert.equal(forecast({ accounts, recurring: recurring.map(r => ({ ...r, paused: true })), expenses: [], credits: [] }, 30, '2026-11-30'), 100000)
 assert.ok(toCSV([{ name: '=HYPERLINK("x")', amount: 1, date: '2026-01-01' }], [], []).includes(`"'=HYPERLINK`))
@@ -42,4 +41,6 @@ assert.equal(nextDate('2027-02-28', 'yearly', 29), '2028-02-29')
 const csv2 = parseCSV("Type,Name,Amount,Date,Category\nExpense,a,\"1,500\",2026-01-01,food\nExpense,b,200,2/1/2026,")
 assert.equal(csv2.length, 2); assert.equal(csv2[0].amount, 1500); assert.equal(csv2[1].date, '2026-01-02')
 assert.equal(parseCSV("Type,Name,Amount,Date\nExpense,'=x,5,2026-01-01")[0].name, '=x')
+assert.deepEqual(storedRows('expenses', [{ id: 'e', amount: 540, _orig: { id: 'e', amount: 1000 }, cur: 'JPY' }]), [{ id: 'e', amount: 1000 }]) // a restore must not turn yen into rupees
+assert.deepEqual(storedRows('accounts', [{ id: 'a', balance: 40000, currency: 'JPY', value: 74000 }]), [{ id: 'a', balance: 40000, currency: 'JPY' }])
 console.log('audit-4 checks passed')

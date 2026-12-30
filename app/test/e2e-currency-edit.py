@@ -5,7 +5,6 @@ with sync_playwright() as p:
     pg=b.new_page(viewport={'width':390,'height':844})
     pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m:m.type=='error' and errs.append(m.text))
     pg.goto('http://localhost:5199/'); pg.wait_for_timeout(1200)
-    for k in '1234': pg.click(f'.pad button:text-is("{k}")')
     pg.wait_for_timeout(800)
     row=pg.locator('.card .item:has-text("Cash")').first
     print('before:', row.inner_text().replace('\n',' | '))

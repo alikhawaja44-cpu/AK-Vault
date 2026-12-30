@@ -15,16 +15,15 @@ export function TxRow({ t, onClick, extra }) {
   const exp = t._k === 'expenses', tr = t._k === 'transfers'
   const c = exp ? cat(t.category) : tr ? { icon: '↔️', name: 'Transfer' } : icat(t.incomeCategory)
   const acc = n => d.accounts.find(a => a.id === n)?.name || '—'
-  return <button className="item" onClick={onClick}>
+  return <div className="txrow"><button className="item" aria-expanded={extra === undefined ? undefined : !!extra} onClick={onClick}>
     <div className="ico" style={{ background: exp ? c.color + '1f' : 'rgba(16,185,129,.12)' }}>{c.icon}</div>
     <div className="grow">
       <div className="t">{tr ? `${acc(t.from)} → ${acc(t.to)}` : exp ? t.name : t.source}</div>
       <div className="mut">{exp && t.category === 'other' && t.customCategoryName ? t.customCategoryName : c.name}{!tr && ` · ${acc(t.accountId)}`}{!tr && t.for && !['home', 'kids', 'me', 'wife', 'family', 'other'].includes(t.for) && ` · 🏷️ ${t.for}`}
         {t.tags?.includes('whatsapp') && <MessageCircle size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}{t.isRecurring && <Repeat size={11} style={{ marginLeft: 5, verticalAlign: -1 }} />}</div>
-      {extra}
     </div>
     <div className={`num ${exp ? 'out' : tr ? 'sub' : 'in'}`} style={{ fontWeight: 800 }}>{exp ? '−' : tr ? '' : '+'}{fmt(t.amount)}{t.cur && <div className="mut" style={{ fontWeight: 600 }}>{symbolOf(t.cur)} {native(t._orig.amount)}</div>}</div>
-  </button>
+  </button>{extra}</div>
 }
 
 export function Home({ go }) {
@@ -123,11 +122,11 @@ export function History({ initialTab = 'all' }) {
   const selInfo = t => {
     const same = t._k === 'expenses' ? d.expenses.filter(e => String(e.name || '').toLowerCase() === String(t.name || '').toLowerCase()) : d.credits.filter(c => String(c.source || '').toLowerCase() === String(t.source || '').toLowerCase())
     const sameCat = t._k === 'expenses' ? d.expenses.filter(e => e.category === t.category) : []
-    return <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>
+    return <div className="row wrap" style={{ gap: 6, padding: '0 0 12px 50px' }}>
       <span className="chip">All-time “{t.name || t.source}”: {fmt(sum(same))} ({same.length}×)</span>
       {t._k === 'expenses' && <span className="chip">{cat(t.category).name}: {fmt(sum(sameCat))}</span>}
-      {t._k !== 'transfers' ? <span role="button" tabIndex={0} className="chip on" onClick={e => { e.stopPropagation(); open(<TxForm kind={t._k} item={t} onClose={() => open(null)} />) }}><Pencil size={11} /> Edit</span>
-        : <span role="button" tabIndex={0} className="chip on" onClick={async e => { e.stopPropagation(); if (confirm(`Undo this transfer of ${fmt(t.amount)}? Both balances go back.`)) { try { await db.deleteTransfer(t); toast('Transfer undone', 'success') } catch (x) { toast(x.message, 'error') } } }}>Undo transfer</span>}
+      {t._k !== 'transfers' ? <button className="chip on act" onClick={() => open(<TxForm kind={t._k} item={t} onClose={() => open(null)} />)}><Pencil size={13} /> Edit</button>
+        : <button className="chip on act" onClick={async () => { if (confirm(`Undo this transfer of ${fmt(t.amount)}? Both balances go back.`)) { try { await db.deleteTransfer(t); toast('Transfer undone', 'success') } catch (x) { toast(x.message, 'error') } } }}>Undo transfer</button>}
     </div>
   }
 

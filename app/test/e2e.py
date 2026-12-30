@@ -7,7 +7,6 @@ with sync_playwright() as p:
     pg.on('console',lambda m:m.type=='error' and errs.append(m.text))
     pg.goto('http://localhost:5199/'); pg.wait_for_timeout(1200)
     pg.screenshot(path='/tmp/shots/0-lock.png')
-    for k in '1234': pg.click(f'.pad button:text-is("{k}")')
     pg.wait_for_timeout(900)
     pg.screenshot(path='/tmp/shots/1-home.png',full_page=True)
     hbl=lambda: pg.locator('.item:has-text("HBL") .num').first.inner_text()
